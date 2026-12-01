@@ -1,0 +1,14 @@
+{
+  "servers": [
+    {
+      "name": "cloudflare",
+      "url": "https://mcp.cloudflare.com/mcp",
+      "credential": "JbRNQ-RPYMYHgfnj"
+    },
+    {
+      "name": "notion",
+      "url": "https://mcp.notion.com/mcp",
+      "credential": "wsE7ViQ7D9tvkzG0"
+    }
+  ]
+}

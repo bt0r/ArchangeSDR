@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # CLAUDE.md
 
 The project's decisions and conventions live in AGENT.md, shared with the other coding agents:
@@ -13,3 +14,6 @@ The project's decisions and conventions live in AGENT.md, shared with the other 
   and update it in the same commit; say in the summary what was changed in it, or that nothing needed to.
 - After changing `archangesdr`, `lang/`, `ranges/` or `icons/`, remind the user that `./install.sh` copies them to
   `~/.local/share/archangesdr/app` and that the running window must be restarted.
+=======
+@AGENTS.md
+>>>>>>> e94e098 (Initial commit)
