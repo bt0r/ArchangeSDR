@@ -35,9 +35,10 @@ that, which keeps it fast on a small ARM board.
   listening (`<id>_clean.wav`: voice band only, NFM de-emphasis), which the log plays. An
   optional chime plays the preview as soon as a new frequency talks. The audio is kept 30 days (your
   choice), the log for good.
-- **Interference memory**: a frequency heard 3 times in a row without speech is banned for good; mark
-  the false positives as "not interference", or ban by hand a capture that is not speech (the bug
-  button of a log row).
+- **Interference memory**: a frequency heard 3 times in a row without speech is banned for good (off
+  with the **Settings → Interference** toggle, which then only counts them); mark the false positives
+  as "not interference", or ban by hand a capture that is not speech (the bug button of a log row).
+  The interference tab has the same filters as the log, and a *Purge* button clears the whole list.
 - **Favorites**: star a speech row of the log (the star next to the bug) and its channel is scanned 4
   times per pass, its visits spread through the pass, so a busy frequency is not lost in a large scan.
   They have their own tab (how many conversations, the last one to play) and their own group in the

@@ -177,6 +177,9 @@ STREAM_MAX_S = 4.0        # buffered at most (the oldest data is dropped beyond)
 MERGE_HZ = 4_000          # two detections less than 4 kHz apart = the same frequency
 BAN_PARASITE = 3          # a frequency heard 3 times in a row without speech is banned for good (never listened
                           # to again), unless whitelisted
+DURATIONS = (0, 5, 15, 30, 60, 300)   # s, the "at least" steps of the duration filter (journal and interference)
+SNRS = (0, 10, 20, 30)                # dB, the "at least" steps of the SNR filter
+SCORES = (0, 1.0, 1.5, 2.0)          # the "at least" steps of the speech-score filter
 FAVORITE_HALF_HZ = 6_250  # a favorite is a range of +-6.25 kHz around its frequency: one channel, one survey hop
 FAVORITE_WEIGHT = 4       # survey visits of a favorite's hop per pass (1 for any other hop): the frequencies the
                           # user cares about are not lost among hundreds of silent hops
@@ -596,6 +599,40 @@ def auto_favorite(store, bands, settings, freq, label, mode):
             or store.rules.banned(freq) or store.voice_count(freq) < FAVORITE_AUTO_N:
         return None
     return add_favorite(bands, settings, freq, label, mode, kind="auto")
+
+
+def rules_query(store, range_sel=0, range_items=(), dur_sel=0, snr_sel=0, score_sel=0,
+                scan_sel=0, scan_ids=(), search=""):
+    """(the SQL condition, its arguments) of the interference list's filters, over `freq_rules r`:
+    the range on the rule itself, the rest on its detections (freq within MERGE_HZ), the same predicates
+    as the journal's. Empty condition when no filter is set."""
+    where, args = [], []
+    if 0 < range_sel <= len(range_items):
+        lbl, lo, hi = range_items[range_sel - 1]
+        where.append("(r.label = ? OR r.freq BETWEEN ? AND ?)")
+        args += [lbl, lo, hi]
+    det_where, det_args = [], []
+    if dur_sel > 0:
+        det_where.append("COALESCE(d.rec_s, 0) >= ?")
+        det_args.append(DURATIONS[dur_sel])
+    if snr_sel > 0:
+        det_where.append("d.snr >= ?")
+        det_args.append(SNRS[snr_sel])
+    if score_sel > 0:
+        det_where.append("d.score >= ?")
+        det_args.append(SCORES[score_sel])
+    if 0 < scan_sel <= len(scan_ids):
+        det_where.append("d.scan_id = ?")
+        det_args.append(scan_ids[scan_sel - 1])
+    found = store.search_transcripts(search)
+    if found is not None:
+        det_where.append("d.id IN (%s)" % (",".join(str(int(i)) for i in found) or "NULL"))
+    if det_where:
+        where.append("EXISTS (SELECT 1 FROM detections d WHERE ABS(d.freq - r.freq) < ? AND %s)"
+                     % " AND ".join(det_where))
+        args.append(MERGE_HZ)
+        args += det_args
+    return ("WHERE " + " AND ".join(where) if where else "", args)
 
 
 def with_favorites(new_bands, old_bands):
@@ -1846,15 +1883,17 @@ class FreqRules:
                      (k, freq, band[0] if band else None, band[1] if band else None, row["parasite"], row["banned"],
                       row["whitelisted"], time.time(), reason, audio), True)
 
-    def parasite(self, sig, band, audio=None):
-        """A listen without speech at this frequency; True if it bans it."""
+    def parasite(self, sig, band, audio=None, auto_ban=True):
+        """A listen without speech at this frequency; True if it bans it. auto_ban (the setting,
+        passed in like auto_favorite's settings): the threshold is still counted and persisted,
+        but the ban is not applied while it is off."""
         with self.lock:
             k = self._near(sig["freq"])
             row = self.rows.setdefault(k, {"parasite": 0, "banned": None, "whitelisted": None})
             if row["whitelisted"]:
                 return False
             row["parasite"] += 1
-            ban = row["parasite"] >= BAN_PARASITE and not row["banned"]
+            ban = auto_ban and row["parasite"] >= BAN_PARASITE and not row["banned"]
             if ban:
                 row["banned"] = time.time()
             row = dict(row)
@@ -1896,6 +1935,12 @@ class FreqRules:
             k = self._near(freq)
             self.rows.pop(k, None)
         self.store.q("DELETE FROM freq_rules WHERE key = ?", (k,), True)
+
+    def clear_all_parasites(self):
+        """Clears the whole interference list (banned and whitelisted)."""
+        with self.lock:
+            self.store.q("DELETE FROM freq_rules", commit=True)
+            self.rows.clear()
 
 
 class Recording:
@@ -2222,6 +2267,7 @@ class ScanState:
 
     def __init__(self, bands, dwell=2.5, threshold=8.0, max_passes=0):
         self.dwell, self.max_passes = dwell, max_passes
+        self.auto_ban = True          # settings["auto_ban"], set by the window at the start of the scan
         self.detector = Detector(threshold)
         self.scan_id = None
         self.done = 0
@@ -2427,7 +2473,7 @@ class Scanner(threading.Thread):
             # every signal kept has its capture, interference too (to spot a false positive)
             clip = self.store.save_clip(did, sig["audio"]) if new and sig.get("audio") is not None else None
             if not sig["voice"] and not sig.get("station"):
-                if self.store.rules.parasite(sig, band, clip):
+                if self.store.rules.parasite(sig, band, clip, auto_ban=self.state.auto_ban):
                     sig["banned"] = True
                     sig["reason"] = T("L_SCN_REASON_BANNED", sig["reason"] or "", BAN_PARASITE)
                     self.store.q("UPDATE detections SET reason = ? WHERE id = ?", (sig["reason"], did), True)
@@ -3180,9 +3226,6 @@ def gui():
                      "co": "Colombia", "sa": "South America", "jp": "日本 · Japan", "cn": "中国 · China",
                      "ru": "Россия · Russia", "au": "Australia"}
     BUCKETS = (1e3, 2e3, 5e3, 12.5e3, 25e3, 50e3, 100e3, 500e3, 1e6)
-    DURATIONS = (0, 5, 15, 30, 60, 300)
-    SNRS = (0, 10, 20, 30)
-    SCORES = (0, 1.0, 1.5, 2.0)
 
     # The app's colours on a dark and on a light background (the score colours keep their contrast)
     PALETTES = {True: {"good": "4CC38A", "ok": "D9C441", "weak": "F0954B", "bad": "E5534B", "danger": "C9443C",
@@ -3428,6 +3471,7 @@ def gui():
             self.fill_more = None      # GLib source of the next slice
             self.log_page, self.rules_page_n, self.fav_page_n = 0, 0, 0     # the page shown of each list (0-based)
             self.log_filter = None     # the journal's filters: a change goes back to the first page
+            self.rules_filter = None   # the interference's filters (its own, the journal's are not shared)
             self.compact = False       # action buttons as icons only (a narrow list)
             self.pagers = {}           # ListBox → (its pager, its scrolled window)
 
@@ -3612,9 +3656,36 @@ def gui():
             self.journal_page = self.tabs.append_page(self.build_journal(), log_tab)
             self.rules_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            page.append(label(T("L_SCN_RULES_HINT", BAN_PARASITE), ["dim"], wrap=True, margin_start=8,
+            bar = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=12, column_spacing=8,
+                              row_spacing=4, margin_start=8, margin_end=8, margin_top=6)
+            self.rf_search = Gtk.SearchEntry(width_chars=26)
+            if self.rf_search.find_property("placeholder-text"):
+                self.rf_search.set_property("placeholder-text", T("L_SCN_F_SEARCH"))
+            self.rf_search.connect("search-changed", lambda *_: self.refresh_lists())
+            self.rf_dur = dropdown([T("L_SCN_F_DUR_ALL")] + [T("L_SCN_F_AT_LEAST", fmt_secs(d)) for d in DURATIONS[1:]],
+                                  on_change=self.refresh_lists)
+            self.rf_range = dropdown([T("L_SCN_F_RANGE_ALL")], on_change=self.refresh_lists)
+            self.rf_snr = dropdown([T("L_SCN_F_SNR_ALL")] + [T("L_SCN_F_AT_LEAST", "%d dB" % v) for v in SNRS[1:]],
+                                   on_change=self.refresh_lists)
+            self.rf_score = dropdown([T("L_SCN_F_SCORE_ALL")] + [T("L_SCN_F_AT_LEAST", "%.1f" % v) for v in SCORES[1:]],
+                                     on_change=self.refresh_lists)
+            self.rf_scan = dropdown([T("L_SCN_F_SCAN_ALL")], on_change=self.refresh_lists)
+            self.rf_scan_ids = []
+            for w in (self.rf_search, self.rf_dur, self.rf_range, self.rf_snr, self.rf_score, self.rf_scan):
+                bar.append(w)
+            for c in children(bar):
+                c.set_focusable(False)
+            page.append(bar)
+            hint_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            hint_box.append(label(T("L_SCN_RULES_HINT", BAN_PARASITE), ["dim"], wrap=True, margin_start=8,
                               margin_end=8, margin_top=6, margin_bottom=4))
+            purge_btn = icon_button("user-trash-symbolic", T("L_SCN_RULES_PURGE"))
+            purge_btn.connect("clicked", self.purge_parasites)
+            hint_box.append(purge_btn)
+            page.append(hint_box)
             page.append(self.paged(self.rules_list, self.set_rules_page))
+            self.rf_range_items = []
+            self.rebuild_rules_range()
             self.rules_page = self.tabs.append_page(page, rules_tab)
             fav_tab = tab("starred-symbolic", T("L_SCN_TAB_FAV"))
             self.fav_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -3982,6 +4053,7 @@ def gui():
                 self.substatus.set_text(T("L_SCN_CHECK_DEVICE"))
                 return
             self.state = ScanState(bands, dwell=self.dwell.get_value(), threshold=self.threshold.get_value())
+            self.state.auto_ban = self.settings.get("auto_ban", True)     # the scan thread reads it
             self.run_scanner()
 
         def run_scanner(self):
@@ -4572,6 +4644,51 @@ def gui():
                 T("L_SCN_F_SCAN", sid, fmt_time(a, DAY_FMT + " " + CLOCK_FMT), duration(a, b)) for sid, a, b in scans]))
             self.f_scan.set_selected(ids.index(keep) + 1 if keep in ids else 0)
 
+        def rebuild_rules_range(self):
+            """The ranges of the interference's range filter follow the ranges list (as the journal's)."""
+            items = [(b.label, b.lo, b.hi) for b in self.bands]
+            if items == self.rf_range_items:
+                return
+            keep = self.rf_range_items[self.rf_range.get_selected() - 1] if self.rf_range.get_selected() > 0 else None
+            self.rf_range_items = items
+            self.rf_range.set_model(Gtk.StringList.new([T("L_SCN_F_RANGE_ALL")] + [b[0] for b in items]))
+            self.rf_range.set_selected(items.index(keep) + 1 if keep in items else 0)
+
+        def rebuild_rules_scan(self):
+            """The scans of the interference's scan filter follow the scans (as the journal's)."""
+            scans = self.store.q("SELECT id, started, ended FROM scans ORDER BY id DESC LIMIT 100")
+            ids = [r[0] for r in scans]
+            if ids == self.rf_scan_ids:
+                return
+            keep = self.rf_scan_ids[self.rf_scan.get_selected() - 1] if self.rf_scan.get_selected() > 0 else None
+            self.rf_scan_ids = ids
+            self.rf_scan.set_model(Gtk.StringList.new([T("L_SCN_F_SCAN_ALL")] + [
+                T("L_SCN_F_SCAN", sid, fmt_time(a, DAY_FMT + " " + CLOCK_FMT), duration(a, b)) for sid, a, b in scans]))
+            self.rf_scan.set_selected(ids.index(keep) + 1 if keep in ids else 0)
+
+        def rules_rows(self):
+            """(the rows of the page shown, the number of rows the filters keep). The interference's
+            filters are its own (self.rf_*): range on the rule itself, the rest on the rule's most recent
+            detection (freq within MERGE_HZ), the same predicates as the journal's."""
+            cond, args = rules_query(self.store,
+                                     range_sel=self.rf_range.get_selected(),
+                                     range_items=self.rf_range_items,
+                                     dur_sel=self.rf_dur.get_selected(),
+                                     snr_sel=self.rf_snr.get_selected(),
+                                     score_sel=self.rf_score.get_selected(),
+                                     scan_sel=self.rf_scan.get_selected(),
+                                     scan_ids=self.rf_scan_ids,
+                                     search=self.rf_search.get_text())
+            if (cond, args) != self.rules_filter:
+                self.rules_filter, self.rules_page_n = (cond, args), 0
+            total = self.store.q("SELECT COUNT(*) FROM freq_rules r " + cond, args)[0][0]
+            self.rules_page_n = min(self.rules_page_n, max(0, (total - 1) // PAGE_ROWS))
+            rows = self.store.q("SELECT r.freq, r.mode, r.label, r.parasite, r.banned, r.whitelisted, "
+                                "r.last_seen, r.reason, r.audio FROM freq_rules r " + cond +
+                                " ORDER BY r.banned IS NULL, r.whitelisted IS NULL, r.parasite DESC, "
+                                "r.last_seen DESC LIMIT ? OFFSET ?", args + [PAGE_ROWS, self.rules_page_n * PAGE_ROWS])
+            return rows, total
+
         @staticmethod
         def score_class(kind, score):
             """The colour of the frequency: green for clear speech, then yellow, orange, red."""
@@ -4695,6 +4812,10 @@ def gui():
             self.store.q("UPDATE detections SET kind = 'parasite', reason = ? WHERE id = ?", (reason, r["id"]), True)
             self.refresh_lists()
 
+        def purge_parasites(self, *_):
+            """Purge the whole interference list (banned and whitelisted), with a confirmation."""
+            self.confirm(self.win, T("L_SCN_RULES_PURGE_CONFIRM"), T("L_SCN_RULES_PURGE"),
+                         lambda: (self.store.rules.clear_all_parasites(), self.refresh_lists()))
         def journal_rows(self):
             """(the rows of the page shown, the number of rows the filters keep)."""
             where, args = [], []
@@ -4742,6 +4863,7 @@ def gui():
             self.fill_until = time.perf_counter() + self.FILL_SLICE_S
             self.fill_done = True
             self.rebuild_scan_filter()
+            self.rebuild_rules_scan()
             rows, total = self.journal_rows()
             active_ids = {r["id"] for r in rows if now - r["last_seen"] < (ACTIVE_HOLD_S if r["kind"] == "voice"
                                                                           else STATION_HOLD_S)}
@@ -4755,12 +4877,7 @@ def gui():
             self.journal_tab_label.set_text(T("L_SCN_TAB_LOG_N", active) if active else T("L_SCN_TAB_LOG"))
             self.journal_summary.set_text(P("L_SCN_F_COUNT", total, total))
             if self.tabs.get_current_page() == self.rules_page:     # its rows are built once it is shown
-                n_rules = self.store.q("SELECT COUNT(*) FROM freq_rules")[0][0]
-                self.rules_page_n = min(self.rules_page_n, max(0, (n_rules - 1) // PAGE_ROWS))
-                rules = self.store.q("SELECT freq, mode, label, parasite, banned, whitelisted, last_seen, reason, "
-                                     "audio FROM freq_rules ORDER BY banned IS NULL, whitelisted IS NULL, parasite "
-                                     "DESC, last_seen DESC LIMIT ? OFFSET ?",
-                                     (PAGE_ROWS, self.rules_page_n * PAGE_ROWS))
+                rules, n_rules = self.rules_rows()
                 self.sync(self.rules_list, [(r[0], r, lambda r=r: self.rule_row(*r)) for r in rules],
                           T("L_SCN_NO_RULES"))
                 self.update_pagers(self.rules_list, self.rules_page_n, max(1, -(-n_rules // PAGE_ROWS)))
@@ -5269,6 +5386,13 @@ def gui():
                                                    save_settings(self.settings)))
             line("", auto_fav)
             hint(T("L_SCN_SET_FAV_AUTO_HINT", FAVORITE_AUTO_N))
+            
+            # Parasites
+            section(T("L_SCN_TAB_RULES"))
+            auto_ban = Gtk.CheckButton(label=T("L_SCN_SET_PARASITE_AUTO"), active=self.settings.get("auto_ban", True))
+            auto_ban.connect("toggled", lambda w: self.save(auto_ban=w.get_active()))
+            line("", auto_ban)
+            hint(T("L_SCN_SET_PARASITE_AUTO_HINT"))
 
             # Join
             section(T("L_SCN_SET_JOIN"))
