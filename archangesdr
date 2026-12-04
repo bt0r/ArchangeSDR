@@ -3734,6 +3734,8 @@ def gui():
             self.update_estimate()
             if hasattr(self, "f_range"):
                 self.rebuild_range_filters()
+            if hasattr(self, "rf_range"):
+                self.rebuild_rules_range()
 
         def lock_ranges(self, locked):
             for w in (self.ranges_btn, self.dwell, self.threshold, self.dev_box, self.preset_btn):
@@ -4668,8 +4670,8 @@ def gui():
 
         def rules_rows(self):
             """(the rows of the page shown, the number of rows the filters keep). The interference's
-            filters are its own (self.rf_*): range on the rule itself, the rest on the rule's most recent
-            detection (freq within MERGE_HZ), the same predicates as the journal's."""
+            filters are its own (self.rf_*): range on the rule itself, the rest on any detection of the
+            rule (freq within MERGE_HZ) meeting the predicates, the same predicates as the journal's."""
             cond, args = rules_query(self.store,
                                      range_sel=self.rf_range.get_selected(),
                                      range_items=self.rf_range_items,
@@ -4816,6 +4818,7 @@ def gui():
             """Purge the whole interference list (banned and whitelisted), with a confirmation."""
             self.confirm(self.win, T("L_SCN_RULES_PURGE_CONFIRM"), T("L_SCN_RULES_PURGE"),
                          lambda: (self.store.rules.clear_all_parasites(), self.refresh_lists()))
+
         def journal_rows(self):
             """(the rows of the page shown, the number of rows the filters keep)."""
             where, args = [], []
@@ -5386,13 +5389,13 @@ def gui():
                                                    save_settings(self.settings)))
             line("", auto_fav)
             hint(T("L_SCN_SET_FAV_AUTO_HINT", FAVORITE_AUTO_N))
-            
+
             # Parasites
             section(T("L_SCN_TAB_RULES"))
             auto_ban = Gtk.CheckButton(label=T("L_SCN_SET_PARASITE_AUTO"), active=self.settings.get("auto_ban", True))
             auto_ban.connect("toggled", lambda w: self.save(auto_ban=w.get_active()))
             line("", auto_ban)
-            hint(T("L_SCN_SET_PARASITE_AUTO_HINT"))
+            hint(T("L_SCN_SET_PARASITE_AUTO_HINT", BAN_PARASITE))
 
             # Join
             section(T("L_SCN_SET_JOIN"))
