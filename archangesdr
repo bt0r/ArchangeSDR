@@ -120,6 +120,7 @@ ARGV = list(sys.argv)                          # as launched (a restart passes i
 migrate_old_name()
 CONF_DIR = os.path.join(_CONFIG, "archangesdr")
 CONF_FILE = os.path.join(CONF_DIR, "archangesdr.conf")   # optional, bash KEY=value (see the top of this file)
+VERSION_FILE = os.path.join(APP_DIR, "version")           # the build's version number, written by install.sh
 RANGES = os.path.join(CONF_DIR, "ranges.json")             # scanner ranges, editable in the app
 DEVICES = os.path.join(CONF_DIR, "devices.json")           # receivers: which ones scan, their name, gain, HF
 SETTINGS = os.path.join(CONF_DIR, "settings.json")         # what the Settings tab changes (language, theme...)
@@ -418,6 +419,55 @@ def P(key, n, *args):
     unless the language file sets L_SCN_ZERO_PLURAL=1."""
     plural = n > 1 or (n == 0 and T("L_SCN_ZERO_PLURAL") == "1")
     return T(key + ("_N" if plural else "_1"), *args)
+
+
+def version_file_lines():
+    """The build's version manifest (version/ next to the program), written by install.sh: line 1 is the
+    version number, line 2 the short hash of the commit. No file at all (a run from the source tree, or a
+    copy without it): None."""
+    try:
+        with open(VERSION_FILE, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except OSError:
+        return None
+
+
+def build_version():
+    """The build's version number: line 1 of the version manifest, else the commit the program file came
+    from in the source tree (its 6-character short hash), else 'unknown'."""
+    lines = version_file_lines()
+    if lines and lines[0].strip():
+        return lines[0].strip()
+    return build_hash()
+
+
+def build_hash():
+    """The short build hash (6 characters): line 2 of the version manifest, else the commit the program
+    file came from (git, from the source tree), else 'unknown'. Never a runtime checkout of another repo:
+    only the commit that last touched the program file itself."""
+    lines = version_file_lines()
+    if lines and len(lines) > 1 and lines[1].strip():
+        return lines[1].strip()[:6]
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%h", "--", "archangesdr"],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()[:6]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def version_string():
+    """'v<version> (build <hash>)': the one string showing the build, read by the window title and the
+    bottom of the settings page from this function only, never copied."""
+    return "v%s (build %s)" % (build_version(), build_hash())
+
+
+def app_title():
+    """'ArchangeSDR - v<version> (build <hash>)': the window title and the settings page show it, from
+    this function only."""
+    return "%s - %s" % (T("L_SCN_TITLE"), version_string())
 
 
 # Day and time as the region writes them (common.sh does the same for the bar)
@@ -3541,7 +3591,7 @@ def gui():
             # above the user's gtk.css (USER priority): the app's own colours are not repainted by it
             add(Gdk.Display.get_default(), self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
             self.apply_theme()
-            self.win = Gtk.ApplicationWindow(application=self, title=T("L_SCN_TITLE"))
+            self.win = Gtk.ApplicationWindow(application=self, title=app_title())
             self.win.set_decorated(False)   # no title bar: i3 manages the window
             self.win.set_default_size(1280, 680)
             self.build()
@@ -5737,6 +5787,11 @@ def gui():
                 self.refresh_lists()
             engine.connect("notify::selected", engine_changed)
             engine_changed()
+            # The build's version and short hash, at the very bottom of the page: the very same string as
+            # the window title, from app_title() (the one source of the version and of the hash)
+            ver = label(app_title(), ["dim"])
+            ver.set_halign(Gtk.Align.CENTER)
+            page.append(ver)
             return self.scroll_column(page)
 
         def choose_file(self, entry):
