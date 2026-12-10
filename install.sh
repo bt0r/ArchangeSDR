@@ -24,6 +24,20 @@ mkdir -p "$APP" "$(dirname "$BIN")"
 rm -rf "$APP/lang" "$APP/ranges" "$APP/icons"
 install -m 755 archangesdr "$APP/archangesdr"
 cp -r lang ranges icons "$APP/"
+# The build's version, next to the program: line 1 the version (the tag pointing at this checkout, else
+# the short commit hash), line 2 the short hash of the commit. A commit is a build. The tag and the hash
+# come from the repository (the checkout install.sh runs from), not from the installed file.
+version=""
+commit=""
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  version=$(git describe --tags --exact-match 2>/dev/null | sed 's/^v//') || version=""
+  commit=$(git log -1 --format=%h 2>/dev/null) || commit=""
+fi
+if [ -n "$version" ] && [ -n "$commit" ]; then
+  printf '%s\n%s\n' "$version" "$commit" > "$APP/version"
+else
+  rm -f "$APP/version"
+fi
 ln -sf "$APP/archangesdr" "$BIN"
 ln -sf "$APP/archangesdr" "$OLD_BIN"
 # The former install goes; its data (if it ran standalone) moves at the first start of ArchangeSDR

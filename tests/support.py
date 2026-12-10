@@ -44,6 +44,44 @@ def app():
     return mod
 
 
+def app_gui():
+    """The program's own gui() with its App().run() replaced by a return of the App instance: the test
+    builds the window's pages itself instead of launching the app (which would block, and the user's own
+    ArchangeSDR instance would swallow a plain launch anyway; AGENT.md, Testing). A display is needed
+    (Xvfb): gui() asks GTK for the default display."""
+    path = os.environ.get("ARCHANGESDR_PROGRAM") or os.path.join(ROOT, "archangesdr")
+    src = open(path, encoding="utf-8").read()
+    ran = "    App().run([sys.argv[0]])"
+    if ran not in src:
+        raise RuntimeError("app_gui(): the program no longer ends gui() with %r" % ran)
+    src = src.replace(ran, "    return App()", 1)
+    home = tempfile.mkdtemp(prefix="archangesdr-test-")
+    atexit.register(shutil.rmtree, home, True)
+    os.environ.update({"XDG_CONFIG_HOME": os.path.join(home, "config"),
+                       "XDG_DATA_HOME": os.path.join(home, "data"),
+                       "SCANNER_LANG": "en", "SCANNER_REGION": "eu",
+                       "LANG": "C"})
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".py", prefix="archangesdr-test-", delete=False)
+    tmp.write(src)
+    tmp.close()
+    atexit.register(os.remove, tmp.name)
+    loader = importlib.machinery.SourceFileLoader("archangesdr_test", tmp.name)
+    spec = importlib.util.spec_from_loader("archangesdr_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    argv, sys.argv = sys.argv, [tmp.name]
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.argv = argv
+    # The temp copy lives in /tmp: the program would take APP_DIR from there, where lang/, ranges/, icons/
+    # are not. Point it back at the source tree and read the strings again.
+    mod.APP_DIR = ROOT
+    mod.VERSION_FILE = os.path.join(ROOT, "version")
+    mod.STRINGS = mod.load_lang(mod.CONF["LANG"])
+    mod.TEST_HOME = home
+    return mod
+
+
 # --- Audio --------------------------------------------------------------------------------------------
 
 def _shape(x, rate, bumps):
