@@ -96,6 +96,10 @@ archangesdr
 command in `~/.local/bin`), and tells you what is missing with the command for your distribution.
 `./install.sh --uninstall` removes it; your settings and recordings stay.
 
+The window title and the bottom of *Settings* show the version you run, e.g. `ArchangeSDR - v1.7.0
+(build 3875b0)`: the latest release tag of the checkout you installed from and its commit. Run
+`git pull && ./install.sh` from the clone to update; a copy without `.git` shows `unknown`.
+
 **Dongle not found or busy?** The kernel's DVB-T driver grabs it. The `rtl-sdr` packages usually
 blacklist it; otherwise:
 

@@ -24,20 +24,17 @@ mkdir -p "$APP" "$(dirname "$BIN")"
 rm -rf "$APP/lang" "$APP/ranges" "$APP/icons"
 install -m 755 archangesdr "$APP/archangesdr"
 cp -r lang ranges icons "$APP/"
-# The build's version, next to the program: line 1 the version (the tag pointing at this checkout, else
-# the short commit hash), line 2 the short hash of the commit. A commit is a build. The tag and the hash
-# come from the repository (the checkout install.sh runs from), not from the installed file.
+# The build's version, next to the program (the installed copy never asks git: it is no checkout): line 1
+# the nearest tag (a commit after a release keeps that release's number), line 2 the commit installed.
+# Both come from the repository install.sh sits at the top of, never from one around it (a HOME kept in
+# git); "unknown" for what it cannot tell (a copy without .git, a clone without its tags).
 version=""
 commit=""
-if git rev-parse --git-dir >/dev/null 2>&1; then
-  version=$(git describe --tags --exact-match 2>/dev/null | sed 's/^v//') || version=""
-  commit=$(git log -1 --format=%h 2>/dev/null) || commit=""
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ]; then
+  version=$(git describe --tags --abbrev=0 2>/dev/null) || version=""
+  commit=$(git rev-parse HEAD 2>/dev/null) || commit=""
 fi
-if [ -n "$version" ] && [ -n "$commit" ]; then
-  printf '%s\n%s\n' "$version" "$commit" > "$APP/version"
-else
-  rm -f "$APP/version"
-fi
+printf '%s\n%s\n' "${version:-unknown}" "${commit:-unknown}" > "$APP/version"
 ln -sf "$APP/archangesdr" "$BIN"
 ln -sf "$APP/archangesdr" "$OLD_BIN"
 # The former install goes; its data (if it ran standalone) moves at the first start of ArchangeSDR
