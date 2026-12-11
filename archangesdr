@@ -3343,7 +3343,7 @@ DBUSMENU_XML = """
 """
 
 
-def tray_icon_pixmap(size=24, rgb=(224, 154, 180)):
+def tray_icon_pixmap(size=24, rgb=(217, 75, 122)):
     """ARGB32 big-endian fallback icon (antenna + radio waves) for SNI hosts that ignore IconThemePath."""
     y, x = np.mgrid[0:size, 0:size].astype(np.float32)
     cx = (size - 1) / 2.0
@@ -3559,6 +3559,16 @@ class SystemTray:
         }
         return table.get(prop)
 
+    def _schedule_quit(self):
+        GLib = self._GLib
+        if GLib is not None:
+            def _run():
+                self.on_quit()
+                return GLib.SOURCE_REMOVE
+            GLib.idle_add(_run)
+        else:
+            self.on_quit()
+
     def _handle_menu_event(self, item_id, event_id):
         if event_id != "clicked":
             return True
@@ -3566,7 +3576,7 @@ class SystemTray:
             self.on_toggle()
             return True
         if item_id == self.ITEM_QUIT:
-            self.on_quit()
+            self._schedule_quit()
             return True
         return False
 
@@ -3590,15 +3600,20 @@ class SystemTray:
                 invocation.return_value(GLib.Variant("(v)", (val,)))
         elif method == "Event":
             item_id, event_id, _data, _ts = args
-            self._handle_menu_event(item_id, event_id)
             invocation.return_value(None)
+            self._handle_menu_event(item_id, event_id)
         elif method == "EventGroup":
             (events,) = args
             errs = []
+            valid = []
             for item_id, event_id, _data, _ts in events:
-                if not self._handle_menu_event(item_id, event_id):
+                if event_id != "clicked" or item_id in (self.ITEM_TOGGLE, self.ITEM_QUIT):
+                    valid.append((item_id, event_id))
+                else:
                     errs.append(item_id)
             invocation.return_value(GLib.Variant("(ai)", (errs,)))
+            for item_id, event_id in valid:
+                self._handle_menu_event(item_id, event_id)
         elif method == "AboutToShow":
             invocation.return_value(GLib.Variant("(b)", (False,)))
         elif method == "AboutToShowGroup":

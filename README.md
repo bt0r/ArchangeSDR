@@ -55,10 +55,12 @@ that, which keeps it fast on a small ARM board.
   some (score, frequencies): one per conversation, sent once it is over (2 min without a reply, or the
   end of the scan) with the whole recording and, when transcription is on, its transcript.
 - **Statistics**: which frequency is the busiest, the most interfered, which dongle hears what best.
-- **System tray**: closing the window hides it to the system tray (StatusNotifierItem / DBusMenu) and
+- **System tray**: closing the window hides it to the system tray (`StatusNotifierItem` / DBusMenu) and
   keeps scanning in the background; click the tray icon to reopen the window, or use **Quit** in its
-  menu to stop the app. Can be toggled off in **Settings → System tray** (falls back to a normal exit
-  when no tray host is running).
+  menu to stop the app. Can be toggled off in **Settings → System tray**. Works natively on KDE Plasma,
+  Waybar, Hyprland bars, and GNOME (with the AppIndicator/KStatusNotifierItem extension); XEmbed-only
+  bars such as stock `i3bar` need an SNI bridge (`snixembed` or `xembedsniproxy`) and safely fall back
+  to a normal quit on window close when no tray host is present.
 - **Default ranges for 16 regions** (Europe, the Americas, Japan, China, Russia, Australia), in English,
   French, German and Spanish. Dark and light themes.
 

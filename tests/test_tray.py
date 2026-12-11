@@ -66,6 +66,17 @@ def _xvfb():
     raise unittest.SkipTest("no free display for Xvfb")
 
 
+def _wcag_contrast(c1, c2):
+    def lum(rgb):
+        ch = []
+        for v in rgb:
+            s = v / 255.0
+            ch.append(s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    l1, l2 = sorted((lum(c1), lum(c2)), reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
 class TrayConfigAndPixmap(unittest.TestCase):
     def setUp(self):
         self.a = app()
@@ -90,7 +101,35 @@ class TrayConfigAndPixmap(unittest.TestCase):
         self.assertEqual((w, h), (24, 24))
         self.assertIsInstance(data, bytes)
         self.assertEqual(len(data), 24 * 24 * 4)
-        self.assertTrue(any(data[i] == 255 for i in range(0, len(data), 4)))
+        opaque_rgb = set()
+        for i in range(0, len(data), 4):
+            a, r, g, b = data[i:i + 4]
+            if a == 255:
+                opaque_rgb.add((r, g, b))
+        self.assertEqual(opaque_rgb, {(217, 75, 122)})
+        for bg in ((30, 30, 30), (255, 255, 255), (239, 240, 241)):
+            self.assertGreaterEqual(_wcag_contrast((217, 75, 122), bg), 3.0)
+
+    def test_tray_svg_no_neck_slit(self):
+        try:
+            import gi
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+        except (ImportError, ValueError) as e:
+            self.skipTest("GdkPixbuf not available: %s" % e)
+        svg = os.path.join(self.a.APP_DIR, "icons", "archangesdr-tray-symbolic.svg")
+        for size in (32, 64):
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(svg, size, size)
+            self.assertTrue(pb.get_has_alpha())
+            pixels = pb.get_pixels()
+            stride = pb.get_rowstride()
+            nch = pb.get_n_channels()
+            cx = size // 2
+            y_start = int(size * 8.0 / 16.0)
+            y_end = int(size * 14.5 / 16.0)
+            alphas = [pixels[y * stride + cx * nch + 3] for y in range(y_start, y_end + 1)]
+            self.assertTrue(all(a > 0 for a in alphas),
+                            "transparent slit in %dx%d centerline alphas=%r" % (size, size, alphas))
 
 
 class SystemTrayDBus(unittest.TestCase):
@@ -230,6 +269,7 @@ class SystemTrayDBus(unittest.TestCase):
             self.bus, Gio, GLib, me, self.a.DBUSMENU_PATH, self.a.DBUSMENU_IFACE, "EventGroup",
             GLib.Variant("(a(isvu))", ([(tray.ITEM_QUIT, "clicked", GLib.Variant("s", ""), 0)],))).unpack()[0]
         self.assertEqual(errs, [])
+        self.assertTrue(_pump(GLib, lambda: "quit" in events))
         self.assertEqual(events, ["activate", "toggle", "quit"])
 
         # Host unregisters -> tray becomes inactive and triggers on_unavailable
@@ -238,6 +278,33 @@ class SystemTrayDBus(unittest.TestCase):
                              "StatusNotifierHostUnregistered", None)
         self.assertTrue(_pump(GLib, lambda: not tray.active))
         self.assertIn("unavailable", events)
+
+    def test_dbusmenu_event_quit_replies_before_callback(self):
+        Gio, GLib = self.Gio, self.GLib
+        self._start_mock_watcher(host_registered=True)
+        quit_calls = []
+
+        def on_quit():
+            quit_calls.append("quit")
+            tray.close()
+
+        tray = self.a.SystemTray(
+            on_activate=lambda: None,
+            on_toggle=lambda: None,
+            on_quit=on_quit,
+            bus=self.bus)
+        self.addCleanup(tray.close)
+        self.assertTrue(tray.start())
+        self.assertTrue(_pump(GLib, lambda: tray.active))
+
+        me = self.bus.get_unique_name()
+        _dbus_call(
+            self.bus, Gio, GLib, me, self.a.DBUSMENU_PATH, self.a.DBUSMENU_IFACE, "Event",
+            GLib.Variant("(isvu)", (tray.ITEM_QUIT, "clicked", GLib.Variant("s", ""), 0)))
+        self.assertTrue(_pump(GLib, lambda: len(quit_calls) == 1))
+        # Pump briefly more to confirm the idle callback only fired once
+        _pump(GLib, timeout=0.05)
+        self.assertEqual(quit_calls, ["quit"])
 
 
 class FakeTray:
