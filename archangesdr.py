@@ -253,7 +253,7 @@ def version_string():
     else:
         ver = ""
     commit = subprocess.run(["git", "log", "-1", "--format=%h"], capture_output=True, text=True).stdout.strip() or ""
-    return "v%s (build %s)" % (ver, commit[:6] if commit else "unknown)
+    return "v%s (build %s)" % (ver, commit[:6] if commit else "unknown")
 
 
 def load_settings():
