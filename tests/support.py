@@ -61,7 +61,7 @@ def app_gui():
                        "XDG_DATA_HOME": os.path.join(home, "data"),
                        "SCANNER_LANG": "en", "SCANNER_REGION": "eu",
                        "LANG": "C"})
-    tmp = tempfile.NamedTemporaryFile("w", suffix=".py", prefix="archangesdr-test-", delete=False)
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".py", prefix="archangesdr-test-", delete=False)
     tmp.write(src)
     tmp.close()
     atexit.register(os.remove, tmp.name)

@@ -262,6 +262,9 @@ def render(theme, outdir):
                                                        kind="auto"))    # one the app added by itself
             app.show_banner(a.T("L_SCN_NOTIFY_TITLE", a.fmt_mhz(124.625e6)),
                             "Civil aviation (121.5 emergency) · AM · +27 dB · RTL-SDR Blog V4")
+            if app.tray:
+                app.tray.active = True
+            app.update_tray_hint()
             app.refresh_lists()
 
         def tab(i):
@@ -286,12 +289,12 @@ def render(theme, outdir):
             take("favorites.png")
             do(lambda: (tab(app.stats_page), app.stats_parasites.set_active(True)), 900)
             take("statistics.png")
-            do(lambda: tab(app.stats_page + 1), 500)
+            do(lambda: (tab(app.stats_page + 1), app.win.set_size_request(1280, 1110)), 500)
             do(lambda: scroll(0))
             take("settings.png")
-            do(lambda: scroll(900))
+            do(lambda: scroll(10000))
             take("settings-transcription.png")
-            do(lambda: (scroll(0), tab(app.journal_page), app.open_ranges()), 1000)
+            do(lambda: (app.win.set_size_request(*TALL), scroll(0), tab(app.journal_page), app.open_ranges()), 1000)
             take("ranges.png", lambda: app.ranges_dialog)
         do(app.quit)
         GLib.timeout_add(500, lambda: next_step() and False)

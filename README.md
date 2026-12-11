@@ -55,6 +55,11 @@ that, which keeps it fast on a small ARM board.
   some (score, frequencies): one per conversation, sent once it is over (2 min without a reply, or the
   end of the scan) with the whole recording and, when transcription is on, its transcript.
 - **Statistics**: which frequency is the busiest, the most interfered, which dongle hears what best.
+- **System tray**: closing the window hides it to the system tray and keeps scanning in the background;
+  click the tray icon to reopen the window, or use **Quit** in its menu to stop the app. Can be toggled
+  off in **Settings → System tray**. Works natively via both `StatusNotifierItem` (KDE Plasma, Waybar,
+  Hyprland bars, GNOME with AppIndicator) and X11 `XEmbed` (stock `i3bar`, `stalonetray`, `trayer`), and
+  falls back safely to a normal quit on window close when no tray host is running.
 - **Default ranges for 16 regions** (Europe, the Americas, Japan, China, Russia, Australia), in English,
   French, German and Spanish. Dark and light themes.
 
@@ -138,7 +143,7 @@ archangesdr --bands                      # the configured ranges
 ```
 
 In the window: tick your receivers and your ranges, then **Scan**. Everything else (language, region,
-theme, recordings, Join program, notifications, transcription) is in the **Settings** tab. On a short screen, the
+theme, system tray, recordings, Join program, notifications, transcription) is in the **Settings** tab. On a short screen, the
 arrow under the scan cards folds their spectra away (the choice is kept). The detection log and the
 interference list show 25 rows per page; on a narrow window their buttons shrink to their icons (the
 text stays in the tooltip). Scrollbars are always shown, not only when the pointer moves over a list. Each

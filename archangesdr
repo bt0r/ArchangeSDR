@@ -248,6 +248,12 @@ def recording_conf():
     return days, bool(s.get("record_squelch", False)), bool(s.get("preview_alert", False))
 
 
+def close_to_tray_conf(settings=None):
+    """Whether closing the main window hides it to the system tray (on by default)."""
+    s = load_settings() if settings is None else settings
+    return bool(s.get("close_to_tray", True))
+
+
 def pcm16(audio):
     return (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
 
@@ -3221,6 +3227,1172 @@ def page_numbers(page, pages):
     return out
 
 
+# --- System tray (StatusNotifierItem + DBusMenu over Gio.DBus, plus X11 XEmbed fallback) -----------
+
+SNI_WATCHER = "org.kde.StatusNotifierWatcher"
+SNI_WATCHER_PATH = "/StatusNotifierWatcher"
+SNI_IFACE = "org.kde.StatusNotifierItem"
+SNI_PATH = "/StatusNotifierItem"
+DBUSMENU_IFACE = "com.canonical.dbusmenu"
+DBUSMENU_PATH = "/MenuBar"
+
+SNI_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <method name="ContextMenu">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Activate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="SecondaryActivate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Scroll">
+      <arg name="delta" type="i" direction="in"/>
+      <arg name="orientation" type="s" direction="in"/>
+    </method>
+    <signal name="NewTitle"/>
+    <signal name="NewIcon"/>
+    <signal name="NewAttentionIcon"/>
+    <signal name="NewOverlayIcon"/>
+    <signal name="NewToolTip"/>
+    <signal name="NewStatus">
+      <arg name="status" type="s"/>
+    </signal>
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="WindowId" type="u" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+    <property name="OverlayIconName" type="s" access="read"/>
+    <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionIconName" type="s" access="read"/>
+    <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionMovieName" type="s" access="read"/>
+    <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+  </interface>
+</node>
+"""
+
+DBUSMENU_XML = """
+<node>
+  <interface name="com.canonical.dbusmenu">
+    <method name="GetLayout">
+      <arg name="parentId" type="i" direction="in"/>
+      <arg name="recursionDepth" type="i" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="revision" type="u" direction="out"/>
+      <arg name="layout" type="(ia{sv}av)" direction="out"/>
+    </method>
+    <method name="GetGroupProperties">
+      <arg name="ids" type="ai" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="properties" type="a(ia{sv})" direction="out"/>
+    </method>
+    <method name="GetProperty">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="value" type="v" direction="out"/>
+    </method>
+    <method name="Event">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="eventId" type="s" direction="in"/>
+      <arg name="data" type="v" direction="in"/>
+      <arg name="timestamp" type="u" direction="in"/>
+    </method>
+    <method name="EventGroup">
+      <arg name="events" type="a(isvu)" direction="in"/>
+      <arg name="idErrors" type="ai" direction="out"/>
+    </method>
+    <method name="AboutToShow">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="needUpdate" type="b" direction="out"/>
+    </method>
+    <method name="AboutToShowGroup">
+      <arg name="ids" type="ai" direction="in"/>
+      <arg name="updatesNeeded" type="ai" direction="out"/>
+      <arg name="idErrors" type="ai" direction="out"/>
+    </method>
+    <signal name="ItemsPropertiesUpdated">
+      <arg name="updatedProps" type="a(ia{sv})"/>
+      <arg name="removedProps" type="a(ias)"/>
+    </signal>
+    <signal name="LayoutUpdated">
+      <arg name="revision" type="u"/>
+      <arg name="parent" type="i"/>
+    </signal>
+    <signal name="ItemActivationRequested">
+      <arg name="id" type="i"/>
+      <arg name="timestamp" type="u"/>
+    </signal>
+    <property name="Version" type="u" access="read"/>
+    <property name="TextDirection" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconThemePath" type="as" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def tray_icon_pixmap(size=24, rgb=(217, 75, 122)):
+    """ARGB32 big-endian fallback icon (antenna + radio waves) for SNI hosts that ignore IconThemePath."""
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+    cx = (size - 1) / 2.0
+    cy = size * 0.45
+    dx, dy = x - cx, y - cy
+    r = np.hypot(dx, dy)
+    ang = np.abs(np.arctan2(dy, np.abs(dx)))
+    mask = r <= size * 0.11                                          # central dot
+    mask |= (np.abs(dx) <= size * 0.055) & (y >= cy) & (y <= size * 0.90)   # mast
+    for rad in (size * 0.27, size * 0.42):                           # left and right waves
+        mask |= (np.abs(r - rad) <= size * 0.048) & (ang <= 0.82)
+    px = np.zeros((size, size, 4), dtype=np.uint8)
+    px[mask] = (255, rgb[0], rgb[1], rgb[2])
+    return size, size, px.tobytes()
+
+
+class _XVisualInfo(ctypes.Structure):
+    _fields_ = [
+        ("visual", ctypes.c_void_p),
+        ("visualid", ctypes.c_ulong),
+        ("screen", ctypes.c_int),
+        ("depth", ctypes.c_int),
+        ("c_class", ctypes.c_int),
+        ("red_mask", ctypes.c_ulong),
+        ("green_mask", ctypes.c_ulong),
+        ("blue_mask", ctypes.c_ulong),
+        ("colormap_size", ctypes.c_int),
+        ("bits_per_rgb", ctypes.c_int),
+    ]
+
+
+class _XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("background_pixmap", ctypes.c_ulong),
+        ("background_pixel", ctypes.c_ulong),
+        ("border_pixmap", ctypes.c_ulong),
+        ("border_pixel", ctypes.c_ulong),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("cursor", ctypes.c_ulong),
+    ]
+
+
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+    ]
+
+
+class _XButtonEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("root", ctypes.c_ulong),
+        ("subwindow", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("x_root", ctypes.c_int),
+        ("y_root", ctypes.c_int),
+        ("state", ctypes.c_uint),
+        ("button", ctypes.c_uint),
+        ("same_screen", ctypes.c_int),
+    ]
+
+
+class _XConfigureEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+    ]
+
+
+class _XDestroyWindowEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+    ]
+
+
+class _XReparentEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("parent", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("override_redirect", ctypes.c_int),
+    ]
+
+
+class _XExposeEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("count", ctypes.c_int),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("xclient", _XClientMessageEvent),
+        ("xbutton", _XButtonEvent),
+        ("xconfigure", _XConfigureEvent),
+        ("xdestroywindow", _XDestroyWindowEvent),
+        ("xreparent", _XReparentEvent),
+        ("xexpose", _XExposeEvent),
+        ("pad", ctypes.c_long * 24),
+    ]
+
+
+class _XImageHead(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("xoffset", ctypes.c_int),
+        ("format", ctypes.c_int),
+        ("data", ctypes.c_void_p),
+    ]
+
+
+_XERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_X11_LIB = None
+
+
+def _load_x11():
+    global _X11_LIB
+    if _X11_LIB is not None:
+        return _X11_LIB
+    try:
+        lib = ctypes.CDLL("libX11.so.6")
+    except OSError:
+        return None
+    vp, ul, ci, cl, cu, cp = (
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_uint, ctypes.c_char_p)
+    sigs = {
+        "XOpenDisplay": ([cp], vp),
+        "XCloseDisplay": ([vp], ci),
+        "XConnectionNumber": ([vp], ci),
+        "XDefaultScreen": ([vp], ci),
+        "XRootWindow": ([vp, ci], ul),
+        "XDefaultVisual": ([vp, ci], vp),
+        "XDefaultDepth": ([vp, ci], ci),
+        "XDefaultColormap": ([vp, ci], ul),
+        "XDisplayWidth": ([vp, ci], ci),
+        "XDisplayHeight": ([vp, ci], ci),
+        "XInternAtom": ([vp, cp, ci], ul),
+        "XGetSelectionOwner": ([vp, ul], ul),
+        "XSelectInput": ([vp, ul, cl], ci),
+        "XGetWindowProperty": ([vp, ul, ul, cl, cl, ci, ul, ctypes.POINTER(ul), ctypes.POINTER(ci),
+                                ctypes.POINTER(ul), ctypes.POINTER(ul), ctypes.POINTER(vp)], ci),
+        "XGetVisualInfo": ([vp, cl, ctypes.POINTER(_XVisualInfo), ctypes.POINTER(ci)], ctypes.POINTER(_XVisualInfo)),
+        "XFree": ([vp], ci),
+        "XCreateColormap": ([vp, ul, vp, ci], ul),
+        "XFreeColormap": ([vp, ul], ci),
+        "XCreateWindow": ([vp, ul, ci, ci, cu, cu, cu, ci, cu, vp, ul, ctypes.POINTER(_XSetWindowAttributes)], ul),
+        "XDestroyWindow": ([vp, ul], ci),
+        "XUnmapWindow": ([vp, ul], ci),
+        "XMoveWindow": ([vp, ul, ci, ci], ci),
+        "XChangeProperty": ([vp, ul, ul, ul, ci, ci, vp, ci], ci),
+        "XSendEvent": ([vp, ul, ci, cl, ctypes.POINTER(_XEvent)], ci),
+        "XCreateGC": ([vp, ul, ul, vp], vp),
+        "XFreeGC": ([vp, vp], ci),
+        "XCreateImage": ([vp, vp, cu, ci, ci, cp, cu, cu, ci, ci], ctypes.POINTER(_XImageHead)),
+        "XPutImage": ([vp, ul, vp, vp, ci, ci, ci, ci, cu, cu], ci),
+        "XDestroyImage": ([vp], ci),
+        "XPending": ([vp], ci),
+        "XNextEvent": ([vp, ctypes.POINTER(_XEvent)], ci),
+        "XFlush": ([vp], ci),
+        "XSync": ([vp, ci], ci),
+        "XSetErrorHandler": ([vp], vp),
+    }
+    for name, (argtypes, restype) in sigs.items():
+        fn = getattr(lib, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+    _X11_LIB = lib
+    return lib
+
+
+class XEmbedTray:
+    """Native X11 XEmbed system tray client (_NET_SYSTEM_TRAY_S<screen>) via ctypes libX11.
+    Opens its own X11 Display connection so GTK4/GDK's internal Display* is never touched."""
+
+    _BUTTON_PRESS = 4
+    _EXPOSE = 12
+    _DESTROY_NOTIFY = 17
+    _REPARENT_NOTIFY = 21
+    _CONFIGURE_NOTIFY = 22
+    _CLIENT_MESSAGE = 33
+    _BUTTON_PRESS_MASK = 1 << 2
+    _EXPOSURE_MASK = 1 << 15
+    _STRUCTURE_NOTIFY_MASK = 1 << 17
+    _CW_BACK_PIXEL = 1 << 1
+    _CW_BORDER_PIXEL = 1 << 3
+    _CW_EVENT_MASK = 1 << 11
+    _CW_COLORMAP = 1 << 13
+    _XA_ATOM = 4
+    _XA_CARDINAL = 6
+    _XA_STRING = 31
+    _XA_VISUALID = 32
+    _XA_WM_NAME = 39
+    _XA_WM_CLASS = 67
+
+    def __init__(self, on_toggle, on_quit, on_status_change=None, display=None):
+        self.on_toggle = on_toggle
+        self.on_quit = on_quit
+        self.on_status_change = on_status_change
+        self._display_name = display
+        self.active = False
+        self.window_visible = True
+        self._enabled = False
+        self._x11 = None
+        self._dpy = None
+        self._screen = 0
+        self._root = 0
+        self._tray_atom = 0
+        self._opcode_atom = 0
+        self._xembed_info_atom = 0
+        self._visual_atom = 0
+        self._manager_atom = 0
+        self._utf8_atom = 0
+        self._net_wm_name_atom = 0
+        self._win_type_atom = 0
+        self._popup_type_atom = 0
+        self._manager_win = 0
+        self._win = 0
+        self._gc = None
+        self._visual = None
+        self._depth = 24
+        self._colormap = 0
+        self._own_colormap = False
+        self._width = 24
+        self._height = 24
+        self._io_watch = 0
+        self._drain_idle = 0
+        self._pumping = False
+        self._GLib = None
+        self._menu_win = None
+        self._err_flag = False
+        self._err_cb = _XERROR_HANDLER(self._on_x11_error)
+
+    def _on_x11_error(self, _dpy, _err):
+        self._err_flag = True
+        return 0
+
+    def _guarded(self, fn):
+        """Run an X11 operation with a temporary error handler so a disappearing manager never aborts."""
+        if not self._x11 or not self._dpy:
+            return None
+        self._err_flag = False
+        prev = self._x11.XSetErrorHandler(ctypes.cast(self._err_cb, ctypes.c_void_p))
+        try:
+            res = fn()
+            self._x11.XSync(self._dpy, 0)
+            return res
+        finally:
+            self._x11.XSetErrorHandler(prev)
+            if (not self._pumping and not self._drain_idle and self._GLib
+                    and self._dpy and self._x11.XPending(self._dpy) > 0):
+                GLib = self._GLib
+
+                def _drain():
+                    self._drain_idle = 0
+                    self.pump_events()
+                    return GLib.SOURCE_REMOVE
+
+                self._drain_idle = GLib.idle_add(_drain)
+
+    def start(self):
+        """Open a dedicated X11 connection and watch for _NET_SYSTEM_TRAY_S<screen>."""
+        if self._dpy:
+            return True
+        disp = self._display_name if self._display_name is not None else os.environ.get("DISPLAY", "")
+        if not disp:
+            return False
+        x11 = _load_x11()
+        if not x11:
+            return False
+        try:
+            from gi.repository import GLib
+            self._GLib = GLib
+        except ImportError:
+            return False
+        dpy = x11.XOpenDisplay(disp.encode("utf-8"))
+        if not dpy:
+            return False
+        self._x11 = x11
+        self._dpy = dpy
+        self._screen = x11.XDefaultScreen(dpy)
+        self._root = x11.XRootWindow(dpy, self._screen)
+        self._tray_atom = x11.XInternAtom(dpy, ("_NET_SYSTEM_TRAY_S%d" % self._screen).encode("ascii"), 0)
+        self._opcode_atom = x11.XInternAtom(dpy, b"_NET_SYSTEM_TRAY_OPCODE", 0)
+        self._xembed_info_atom = x11.XInternAtom(dpy, b"_XEMBED_INFO", 0)
+        self._visual_atom = x11.XInternAtom(dpy, b"_NET_SYSTEM_TRAY_VISUAL", 0)
+        self._manager_atom = x11.XInternAtom(dpy, b"MANAGER", 0)
+        self._utf8_atom = x11.XInternAtom(dpy, b"UTF8_STRING", 0)
+        self._net_wm_name_atom = x11.XInternAtom(dpy, b"_NET_WM_NAME", 0)
+        self._win_type_atom = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
+        self._popup_type_atom = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_POPUP_MENU", 0)
+        self._guarded(lambda: x11.XSelectInput(dpy, self._root, self._STRUCTURE_NOTIFY_MASK))
+        fd = x11.XConnectionNumber(dpy)
+        cond = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
+        self._io_watch = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, cond, self._on_fd_ready)
+        return True
+
+    def set_enabled(self, enabled):
+        """Enable or disable docking (disabled while SNI is active to prevent duplicate icons)."""
+        enabled = bool(enabled)
+        self._enabled = enabled
+        if not enabled:
+            self._undock()
+            return
+        if not self._dpy and not self.start():
+            return
+        if not self._win:
+            self._try_dock()
+
+    def _set_active(self, active):
+        active = bool(active)
+        if active == self.active:
+            return
+        self.active = active
+        if self.on_status_change:
+            self.on_status_change()
+
+    def _pick_visual(self, manager_win):
+        x11, dpy = self._x11, self._dpy
+        actual_type = ctypes.c_ulong(0)
+        actual_fmt = ctypes.c_int(0)
+        nitems = ctypes.c_ulong(0)
+        bytes_after = ctypes.c_ulong(0)
+        prop_ptr = ctypes.c_void_p(0)
+        ok = self._guarded(lambda: x11.XGetWindowProperty(
+            dpy, manager_win, self._visual_atom, 0, 1, 0, self._XA_VISUALID,
+            ctypes.byref(actual_type), ctypes.byref(actual_fmt),
+            ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(prop_ptr)))
+        if ok == 0 and not self._err_flag and prop_ptr.value and nitems.value >= 1:
+            vid = ctypes.cast(prop_ptr, ctypes.POINTER(ctypes.c_ulong)).contents.value
+            x11.XFree(prop_ptr)
+            tmpl = _XVisualInfo()
+            tmpl.visualid = vid
+            count = ctypes.c_int(0)
+            vinfo = x11.XGetVisualInfo(dpy, 0x1, ctypes.byref(tmpl), ctypes.byref(count))
+            if vinfo and count.value > 0:
+                vis = vinfo[0].visual
+                depth = vinfo[0].depth
+                x11.XFree(vinfo)
+                cmap = x11.XCreateColormap(dpy, self._root, vis, 0)
+                if cmap:
+                    return vis, depth, cmap, True
+        elif prop_ptr.value:
+            x11.XFree(prop_ptr)
+        return (x11.XDefaultVisual(dpy, self._screen), x11.XDefaultDepth(dpy, self._screen),
+                x11.XDefaultColormap(dpy, self._screen), False)
+
+    def _try_dock(self):
+        if not self._enabled or not self._dpy or self._win:
+            return False
+        x11, dpy = self._x11, self._dpy
+        manager = self._guarded(lambda: x11.XGetSelectionOwner(dpy, self._tray_atom))
+        if not manager or self._err_flag:
+            self._set_active(False)
+            return False
+        vis, depth, cmap, own_cmap = self._pick_visual(manager)
+        attrs = _XSetWindowAttributes()
+        attrs.colormap = cmap
+        attrs.border_pixel = 0
+        attrs.background_pixel = 0 if depth == 32 else 0x00222222
+        attrs.event_mask = self._EXPOSURE_MASK | self._BUTTON_PRESS_MASK | self._STRUCTURE_NOTIFY_MASK
+        mask = self._CW_COLORMAP | self._CW_BORDER_PIXEL | self._CW_BACK_PIXEL | self._CW_EVENT_MASK
+        win = self._guarded(lambda: x11.XCreateWindow(
+            dpy, self._root, 0, 0, 24, 24, 0, depth, 1, vis, mask, ctypes.byref(attrs)))
+        if not win or self._err_flag:
+            if own_cmap and cmap:
+                self._guarded(lambda: x11.XFreeColormap(dpy, cmap))
+            self._set_active(False)
+            return False
+
+        # Set _XEMBED_INFO ([version=0, XEMBED_MAPPED=1]), WM_NAME / _NET_WM_NAME, and WM_CLASS
+        xembed_info = (ctypes.c_ulong * 2)(0, 1)
+        title = T("L_SCN_TITLE").encode("utf-8")
+        wm_class = b"archangesdr\x00ArchangeSDR\x00"
+
+        def setup_and_dock():
+            x11.XChangeProperty(dpy, win, self._xembed_info_atom, self._xembed_info_atom, 32, 0, xembed_info, 2)
+            x11.XChangeProperty(dpy, win, self._XA_WM_NAME, self._XA_STRING, 8, 0, title, len(title))
+            x11.XChangeProperty(dpy, win, self._net_wm_name_atom, self._utf8_atom, 8, 0, title, len(title))
+            x11.XChangeProperty(dpy, win, self._XA_WM_CLASS, self._XA_STRING, 8, 0, wm_class, len(wm_class))
+            x11.XSelectInput(dpy, manager, self._STRUCTURE_NOTIFY_MASK)
+            ev = _XEvent()
+            ev.xclient.type = self._CLIENT_MESSAGE
+            ev.xclient.window = manager
+            ev.xclient.message_type = self._opcode_atom
+            ev.xclient.format = 32
+            ev.xclient.data.l[0] = 0        # CurrentTime
+            ev.xclient.data.l[1] = 0        # SYSTEM_TRAY_REQUEST_DOCK
+            ev.xclient.data.l[2] = win
+            ev.xclient.data.l[3] = 0
+            ev.xclient.data.l[4] = 0
+            x11.XSendEvent(dpy, manager, 0, 0, ctypes.byref(ev))
+            x11.XFlush(dpy)
+
+        self._guarded(setup_and_dock)
+        if self._err_flag:
+            self._guarded(lambda: x11.XDestroyWindow(dpy, win))
+            if own_cmap and cmap:
+                self._guarded(lambda: x11.XFreeColormap(dpy, cmap))
+            self._set_active(False)
+            return False
+
+        self._manager_win = manager
+        self._win = win
+        self._visual = vis
+        self._depth = depth
+        self._colormap = cmap
+        self._own_colormap = own_cmap
+        self._width = 24
+        self._height = 24
+        self._gc = self._guarded(lambda: x11.XCreateGC(dpy, win, 0, None))
+        self._redraw()
+        self._set_active(True)
+        return True
+
+    def _undock(self):
+        self._close_menu()
+        if self._dpy and self._x11:
+            x11, dpy = self._x11, self._dpy
+            if self._gc:
+                gc = self._gc
+                self._gc = None
+                self._guarded(lambda: x11.XFreeGC(dpy, gc))
+            if self._win:
+                win = self._win
+                self._win = 0
+                self._guarded(lambda: (x11.XUnmapWindow(dpy, win), x11.XDestroyWindow(dpy, win), x11.XFlush(dpy)))
+            if self._own_colormap and self._colormap:
+                cmap = self._colormap
+                self._colormap = 0
+                self._own_colormap = False
+                self._guarded(lambda: x11.XFreeColormap(dpy, cmap))
+        self._manager_win = 0
+        self._set_active(False)
+
+    def _redraw(self):
+        if not self._dpy or not self._win or not self._gc or not self._visual:
+            return
+        w, h = max(8, self._width), max(8, self._height)
+        size = max(8, min(w, h))
+        _, _, argb = tray_icon_pixmap(size)
+        src = np.frombuffer(argb, dtype=np.uint8).reshape((size, size, 4))
+        # Center icon in allocated tray cell; transparent background for 32-bit ARGB, dark neutral for 24-bit
+        canvas = np.zeros((h, w, 4), dtype=np.uint8)
+        if self._depth != 32:
+            canvas[:, :, 0] = 0x22
+            canvas[:, :, 1] = 0x22
+            canvas[:, :, 2] = 0x22
+        ox, oy = (w - size) // 2, (h - size) // 2
+        opaque = src[:, :, 0] > 0
+        sub = canvas[oy:oy + size, ox:ox + size]
+        if sys.byteorder == "little":
+            # ZPixmap 32-bit BGRA in memory -> 0xAARRGGBB
+            sub[opaque, 0] = src[opaque, 3]
+            sub[opaque, 1] = src[opaque, 2]
+            sub[opaque, 2] = src[opaque, 1]
+            sub[opaque, 3] = 255 if self._depth == 32 else 0
+        else:
+            sub[opaque, 0] = 255 if self._depth == 32 else 0
+            sub[opaque, 1] = src[opaque, 1]
+            sub[opaque, 2] = src[opaque, 2]
+            sub[opaque, 3] = src[opaque, 3]
+        raw = canvas.tobytes()
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        x11, dpy = self._x11, self._dpy
+
+        def put():
+            img = x11.XCreateImage(dpy, self._visual, self._depth, 2, 0, buf, w, h, 32, 0)
+            if not img:
+                return
+            try:
+                x11.XPutImage(dpy, self._win, self._gc, img, 0, 0, 0, 0, w, h)
+                x11.XFlush(dpy)
+            finally:
+                img.contents.data = None
+                x11.XDestroyImage(img)
+
+        self._guarded(put)
+
+    def _schedule_quit(self):
+        GLib = self._GLib
+        if GLib is not None:
+            def _run():
+                self.on_quit()
+                return GLib.SOURCE_REMOVE
+            GLib.idle_add(_run)
+        else:
+            self.on_quit()
+
+    def _close_menu(self):
+        if self._menu_win is not None:
+            win = self._menu_win
+            self._menu_win = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+    def _position_menu_x11(self, win, x_root, y_root):
+        if not self._dpy or not self._x11:
+            return
+        try:
+            import gi
+            gi.require_version("GdkX11", "4.0")
+            from gi.repository import GdkX11
+            surf = win.get_surface()
+            if not surf or not isinstance(surf, GdkX11.X11Surface):
+                return
+            xid = surf.get_xid()
+        except Exception:
+            return
+        x11, dpy = self._x11, self._dpy
+        dw = x11.XDisplayWidth(dpy, self._screen) or 1920
+        dh = x11.XDisplayHeight(dpy, self._screen) or 1080
+        px = max(4, min(int(x_root), max(4, dw - 220)))
+        py = max(4, min(int(y_root), max(4, dh - 100)))
+        wtype = (ctypes.c_ulong * 1)(self._popup_type_atom)
+
+        def place():
+            x11.XChangeProperty(dpy, xid, self._win_type_atom, self._XA_ATOM, 32, 0, wtype, 1)
+            x11.XMoveWindow(dpy, xid, px, py)
+            x11.XFlush(dpy)
+
+        self._guarded(place)
+
+    def _open_menu(self, x_root, y_root):
+        self._close_menu()
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gdk, Gtk
+        except (ImportError, ValueError):
+            return
+        win = Gtk.Window()
+        win.set_decorated(False)
+        win.set_resizable(False)
+        win.add_css_class("card")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        lbl = T("L_SCN_TRAY_HIDE") if self.window_visible else T("L_SCN_TRAY_SHOW")
+        btn_toggle = Gtk.Button(label=lbl)
+        btn_toggle.add_css_class("flat")
+        btn_toggle.connect("clicked", lambda *_: (self._close_menu(), self.on_toggle()))
+        box.append(btn_toggle)
+        box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        btn_quit = Gtk.Button(label=T("L_SCN_TRAY_QUIT"))
+        btn_quit.add_css_class("flat")
+        btn_quit.connect("clicked", lambda *_: (self._close_menu(), self._schedule_quit()))
+        box.append(btn_quit)
+        win.set_child(box)
+        key = Gtk.EventControllerKey()
+        key.connect("key-pressed", lambda _c, kv, _kc, _st:
+                    (self._close_menu(), True)[1] if kv == Gdk.KEY_Escape else False)
+        win.add_controller(key)
+        seen_active = [False]
+
+        def on_active_changed(*_):
+            if win.is_active():
+                seen_active[0] = True
+            elif seen_active[0]:
+                self._close_menu()
+
+        win.connect("notify::is-active", on_active_changed)
+        win.connect("map", lambda *_: self._GLib and self._GLib.idle_add(
+            lambda: (self._position_menu_x11(win, x_root, y_root), False)[1]))
+        self._menu_win = win
+        win.present()
+
+    def _on_fd_ready(self, _fd, cond):
+        GLib = self._GLib
+        if GLib is not None and (cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR)):
+            self._io_watch = 0
+            self._close_menu()
+            self._win = 0
+            self._gc = None
+            self._manager_win = 0
+            self._dpy = None
+            self._set_active(False)
+            return False
+        self.pump_events()
+        return True
+
+    def pump_events(self):
+        if not self._dpy or not self._x11 or self._pumping:
+            return
+        x11, dpy = self._x11, self._dpy
+        ev = _XEvent()
+        self._pumping = True
+        try:
+            while self._dpy and x11.XPending(dpy) > 0:
+                x11.XNextEvent(dpy, ctypes.byref(ev))
+                etype = ev.type
+                if etype == self._EXPOSE and ev.xexpose.window == self._win:
+                    if ev.xexpose.count == 0:
+                        self._redraw()
+                elif etype == self._CONFIGURE_NOTIFY and ev.xconfigure.window == self._win:
+                    nw, nh = ev.xconfigure.width, ev.xconfigure.height
+                    if nw > 0 and nh > 0 and (nw != self._width or nh != self._height):
+                        self._width, self._height = nw, nh
+                        self._redraw()
+                elif etype == self._BUTTON_PRESS and ev.xbutton.window == self._win:
+                    if ev.xbutton.button == 1:
+                        self._close_menu()
+                        self.on_toggle()
+                    elif ev.xbutton.button == 3:
+                        xr, yr = ev.xbutton.x_root, ev.xbutton.y_root
+                        if self._GLib is not None:
+                            self._GLib.idle_add(lambda x=xr, y=yr: (self._open_menu(x, y), False)[1])
+                        else:
+                            self._open_menu(xr, yr)
+                elif etype == self._DESTROY_NOTIFY:
+                    if ev.xdestroywindow.window in (self._manager_win, self._win):
+                        if ev.xdestroywindow.window == self._win:
+                            self._win = 0
+                        self._undock()
+                elif etype == self._REPARENT_NOTIFY and ev.xreparent.window == self._win:
+                    if ev.xreparent.parent == self._root:
+                        owner = self._guarded(lambda: x11.XGetSelectionOwner(dpy, self._tray_atom))
+                        if not owner:
+                            self._undock()
+                elif etype == self._CLIENT_MESSAGE:
+                    if ev.xclient.message_type == self._manager_atom and ev.xclient.data.l[1] == self._tray_atom:
+                        if self._enabled and not self._win:
+                            self._try_dock()
+        finally:
+            self._pumping = False
+
+    def set_window_visible(self, visible):
+        self.window_visible = bool(visible)
+
+    def close(self):
+        self._enabled = False
+        if self._drain_idle and self._GLib:
+            try:
+                self._GLib.source_remove(self._drain_idle)
+            except Exception:
+                pass
+            self._drain_idle = 0
+        self._undock()
+        if self._io_watch and self._GLib:
+            try:
+                self._GLib.source_remove(self._io_watch)
+            except Exception:
+                pass
+            self._io_watch = 0
+        if self._dpy and self._x11:
+            dpy = self._dpy
+            self._dpy = None
+            try:
+                self._x11.XCloseDisplay(dpy)
+            except Exception:
+                pass
+
+    stop = close
+
+
+class SystemTray:
+    """Unified system tray: prefers StatusNotifierItem + DBusMenu over the session bus, falls back to
+    native X11 XEmbed (_NET_SYSTEM_TRAY_S<screen>) when no SNI host is active (e.g. stock i3bar), and
+    stays inactive (never crashes) when neither tray host is running."""
+
+    ITEM_TOGGLE = 1
+    ITEM_SEP = 2
+    ITEM_QUIT = 3
+
+    def __init__(self, on_activate, on_toggle, on_quit, on_unavailable=None, on_status_change=None,
+                 bus=None, display=None, enable_xembed=True):
+        self.on_activate = on_activate
+        self.on_toggle = on_toggle
+        self.on_quit = on_quit
+        self.on_unavailable = on_unavailable
+        self.on_status_change = on_status_change
+        self._bus = bus
+        self._display = display
+        self._enable_xembed = bool(enable_xembed)
+        self.bus = None
+        self.active = False
+        self.backend = None
+        self._sni_active = False
+        self.window_visible = True
+        self._revision = 1
+        self._sni_reg = 0
+        self._menu_reg = 0
+        self._watch_id = 0
+        self._subs = []
+        self._registered = False
+        self._pixmap = [tray_icon_pixmap()]
+        self._icon_path = os.path.join(APP_DIR, "icons")
+        self._Gio = None
+        self._GLib = None
+        self._xembed = None
+
+    def start(self):
+        """Starts SNI over the session bus and (when enabled) watches X11 XEmbed as fallback.
+        Returns True if at least one transport initialized."""
+        sni_ok = False
+        try:
+            from gi.repository import Gio, GLib
+            self._Gio, self._GLib = Gio, GLib
+            self.bus = self._bus if self._bus is not None else Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            if self.bus is not None:
+                sni_info = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
+                menu_info = Gio.DBusNodeInfo.new_for_xml(DBUSMENU_XML).interfaces[0]
+                self._sni_reg = self.bus.register_object(SNI_PATH, sni_info, self._sni_call, self._sni_get, None)
+                self._menu_reg = self.bus.register_object(DBUSMENU_PATH, menu_info, self._menu_call, self._menu_get, None)
+                for sig in ("StatusNotifierHostRegistered", "StatusNotifierHostUnregistered"):
+                    self._subs.append(self.bus.signal_subscribe(
+                        SNI_WATCHER, SNI_WATCHER, sig, SNI_WATCHER_PATH, None,
+                        Gio.DBusSignalFlags.NONE, self._on_host_signal))
+                self._watch_id = Gio.bus_watch_name_on_connection(
+                    self.bus, SNI_WATCHER, Gio.BusNameWatcherFlags.NONE,
+                    self._on_watcher_appeared, self._on_watcher_vanished)
+                sni_ok = True
+        except Exception:
+            self._close_sni()
+        xembed_ok = False
+        if self._enable_xembed:
+            self._xembed = XEmbedTray(
+                on_toggle=self.on_toggle, on_quit=self.on_quit,
+                on_status_change=self._sync_active, display=self._display)
+            self._xembed.set_window_visible(self.window_visible)
+            xembed_ok = self._xembed.start()
+            if xembed_ok and not sni_ok:
+                self._xembed.set_enabled(True)
+        return sni_ok or xembed_ok
+
+    def _sync_active(self):
+        was = self.active
+        if self._sni_active:
+            if self._xembed:
+                self._xembed.set_enabled(False)
+            self.backend = "sni"
+            self.active = True
+        elif self._xembed and self._xembed.active:
+            self.backend = "xembed"
+            self.active = True
+        else:
+            self.backend = None
+            self.active = False
+        if was and not self.active and self.on_unavailable:
+            self.on_unavailable()
+        if was != self.active and self.on_status_change:
+            self.on_status_change()
+
+    def _set_sni_active(self, active):
+        self._sni_active = bool(active)
+        if self._xembed:
+            self._xembed.set_enabled(not self._sni_active)
+        self._sync_active()
+
+    def _on_watcher_appeared(self, _conn, _name, _owner):
+        self._registered = False
+        self._register_item()
+        self._query_host_registered()
+
+    def _on_watcher_vanished(self, _conn, _name):
+        self._registered = False
+        self._set_sni_active(False)
+
+    def _on_host_signal(self, _conn, _sender, _path, _iface, signal_name, _params):
+        if signal_name == "StatusNotifierHostRegistered":
+            if not self._registered:
+                self._register_item()
+            self._query_host_registered()
+        else:
+            self._query_host_registered()
+
+    def _register_item(self):
+        if not self.bus:
+            return
+        Gio, GLib = self._Gio, self._GLib
+        self.bus.call(
+            SNI_WATCHER, SNI_WATCHER_PATH, SNI_WATCHER, "RegisterStatusNotifierItem",
+            GLib.Variant("(s)", (SNI_PATH,)), None, Gio.DBusCallFlags.NONE, 2000, None,
+            self._on_register_done)
+
+    def _on_register_done(self, conn, res):
+        try:
+            conn.call_finish(res)
+            self._registered = True
+            self._query_host_registered()
+        except Exception:
+            self._registered = False
+            self._set_sni_active(False)
+
+    def _query_host_registered(self):
+        if not self.bus:
+            return
+        Gio, GLib = self._Gio, self._GLib
+        self.bus.call(
+            SNI_WATCHER, SNI_WATCHER_PATH, "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", (SNI_WATCHER, "IsStatusNotifierHostRegistered")),
+            GLib.VariantType.new("(v)"), Gio.DBusCallFlags.NONE, 2000, None,
+            self._on_host_query_done)
+
+    def _on_host_query_done(self, conn, res):
+        try:
+            val = conn.call_finish(res).unpack()[0]
+            self._set_sni_active(bool(val) and self._registered)
+        except Exception:
+            self._set_sni_active(False)
+
+    def set_window_visible(self, visible):
+        visible = bool(visible)
+        if self._xembed:
+            self._xembed.set_window_visible(visible)
+        if visible == self.window_visible:
+            return
+        self.window_visible = visible
+        self._revision += 1
+        if not self.bus or not self._menu_reg:
+            return
+        GLib = self._GLib
+        props = self._item_props(self.ITEM_TOGGLE)
+        try:
+            self.bus.emit_signal(
+                None, DBUSMENU_PATH, DBUSMENU_IFACE, "ItemsPropertiesUpdated",
+                GLib.Variant("(a(ia{sv})a(ias))", ([(self.ITEM_TOGGLE, props)], [])))
+            self.bus.emit_signal(
+                None, DBUSMENU_PATH, DBUSMENU_IFACE, "LayoutUpdated",
+                GLib.Variant("(ui)", (self._revision, 0)))
+        except Exception:
+            pass
+
+    def _sni_get(self, _conn, _sender, _path, _iface, prop):
+        GLib = self._GLib
+        title = T("L_SCN_TITLE")
+        table = {
+            "Category": GLib.Variant("s", "ApplicationStatus"),
+            "Id": GLib.Variant("s", "archangesdr"),
+            "Title": GLib.Variant("s", title),
+            "Status": GLib.Variant("s", "Active"),
+            "WindowId": GLib.Variant("u", 0),
+            "IconThemePath": GLib.Variant("s", self._icon_path),
+            "IconName": GLib.Variant("s", "archangesdr-tray-symbolic"),
+            "IconPixmap": GLib.Variant("a(iiay)", self._pixmap),
+            "OverlayIconName": GLib.Variant("s", ""),
+            "OverlayIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionIconName": GLib.Variant("s", ""),
+            "AttentionIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionMovieName": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], title, app_title())),
+            "ItemIsMenu": GLib.Variant("b", False),
+            "Menu": GLib.Variant("o", DBUSMENU_PATH),
+        }
+        return table.get(prop)
+
+    def _sni_call(self, _conn, _sender, _path, _iface, method, _params, invocation):
+        if method == "Activate":
+            self.on_activate()
+        elif method == "SecondaryActivate":
+            self.on_toggle()
+        invocation.return_value(None)
+
+    def _item_props(self, item_id):
+        GLib = self._GLib
+        if item_id == 0:
+            return {"children-display": GLib.Variant("s", "submenu")}
+        if item_id == self.ITEM_TOGGLE:
+            lbl = T("L_SCN_TRAY_HIDE") if self.window_visible else T("L_SCN_TRAY_SHOW")
+            return {"label": GLib.Variant("s", lbl), "enabled": GLib.Variant("b", True),
+                    "visible": GLib.Variant("b", True)}
+        if item_id == self.ITEM_SEP:
+            return {"type": GLib.Variant("s", "separator"), "visible": GLib.Variant("b", True)}
+        if item_id == self.ITEM_QUIT:
+            return {"label": GLib.Variant("s", T("L_SCN_TRAY_QUIT")), "enabled": GLib.Variant("b", True),
+                    "visible": GLib.Variant("b", True)}
+        return {}
+
+    def _filter_props(self, props, names):
+        if not names:
+            return props
+        return {k: v for k, v in props.items() if k in names}
+
+    def _menu_layout(self, parent_id, depth, names):
+        GLib = self._GLib
+        children = []
+        if parent_id == 0 and depth != 0:
+            for cid in (self.ITEM_TOGGLE, self.ITEM_SEP, self.ITEM_QUIT):
+                children.append(GLib.Variant("(ia{sv}av)", (cid, self._filter_props(self._item_props(cid), names), [])))
+        return (parent_id, self._filter_props(self._item_props(parent_id), names), children)
+
+    def _menu_get(self, _conn, _sender, _path, _iface, prop):
+        GLib = self._GLib
+        table = {
+            "Version": GLib.Variant("u", 3),
+            "TextDirection": GLib.Variant("s", "ltr"),
+            "Status": GLib.Variant("s", "normal"),
+            "IconThemePath": GLib.Variant("as", [self._icon_path]),
+        }
+        return table.get(prop)
+
+    def _schedule_quit(self):
+        GLib = self._GLib
+        if GLib is not None:
+            def _run():
+                self.on_quit()
+                return GLib.SOURCE_REMOVE
+            GLib.idle_add(_run)
+        else:
+            self.on_quit()
+
+    def _handle_menu_event(self, item_id, event_id):
+        if event_id != "clicked":
+            return True
+        if item_id == self.ITEM_TOGGLE:
+            self.on_toggle()
+            return True
+        if item_id == self.ITEM_QUIT:
+            self._schedule_quit()
+            return True
+        return False
+
+    def _menu_call(self, _conn, _sender, _path, _iface, method, params, invocation):
+        GLib = self._GLib
+        args = params.unpack()
+        if method == "GetLayout":
+            parent_id, depth, names = args
+            layout = self._menu_layout(parent_id, depth, names)
+            invocation.return_value(GLib.Variant("(u(ia{sv}av))", (self._revision, layout)))
+        elif method == "GetGroupProperties":
+            ids, names = args
+            out = [(i, self._filter_props(self._item_props(i), names)) for i in ids if self._item_props(i)]
+            invocation.return_value(GLib.Variant("(a(ia{sv}))", (out,)))
+        elif method == "GetProperty":
+            item_id, name = args
+            val = self._item_props(item_id).get(name)
+            if val is None:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "unknown property")
+            else:
+                invocation.return_value(GLib.Variant("(v)", (val,)))
+        elif method == "Event":
+            item_id, event_id, _data, _ts = args
+            invocation.return_value(None)
+            self._handle_menu_event(item_id, event_id)
+        elif method == "EventGroup":
+            (events,) = args
+            errs = []
+            valid = []
+            for item_id, event_id, _data, _ts in events:
+                if event_id != "clicked" or item_id in (self.ITEM_TOGGLE, self.ITEM_QUIT):
+                    valid.append((item_id, event_id))
+                else:
+                    errs.append(item_id)
+            invocation.return_value(GLib.Variant("(ai)", (errs,)))
+            for item_id, event_id in valid:
+                self._handle_menu_event(item_id, event_id)
+        elif method == "AboutToShow":
+            invocation.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            invocation.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:
+            invocation.return_value(None)
+
+    def _close_sni(self):
+        self._registered = False
+        self._sni_active = False
+        if self._watch_id and self._Gio:
+            try:
+                self._Gio.bus_unwatch_name(self._watch_id)
+            except Exception:
+                pass
+            self._watch_id = 0
+        if self.bus:
+            for sub in self._subs:
+                try:
+                    self.bus.signal_unsubscribe(sub)
+                except Exception:
+                    pass
+            self._subs = []
+            for reg_attr in ("_sni_reg", "_menu_reg"):
+                reg = getattr(self, reg_attr)
+                if reg:
+                    try:
+                        self.bus.unregister_object(reg)
+                    except Exception:
+                        pass
+                    setattr(self, reg_attr, 0)
+            self.bus = None
+
+    def close(self):
+        self._close_sni()
+        if self._xembed:
+            self._xembed.close()
+            self._xembed = None
+        self.backend = None
+        self.active = False
+
+    stop = close
+
+
 def gui():
     # GTK 4 can hang at start waiting for the XDG desktop portal (none under i3, a stuck one seen under
     # Hyprland); the scanner does not need it
@@ -3531,6 +4703,10 @@ def gui():
             self.rules_filter = None   # the interference's filters (its own, the journal's are not shared)
             self.compact = False       # action buttons as icons only (a narrow list)
             self.pagers = {}           # ListBox → (its pager, its scrolled window)
+            self.tray = None
+            self.tray_none_hint = None
+            self._quitting = False
+            self._hidden_to_tray = False
 
         FILL_SLICE_S = 0.1         # s of row building per refresh: shorter, GTK lays the list out again more often
 
@@ -3588,9 +4764,69 @@ def gui():
             if hasattr(self, "stats_area"):
                 self.stats_area.queue_draw()
 
+        # System tray ---------------------------------------------------------------------------------
+        def should_close_to_tray(self):
+            return close_to_tray_conf(self.settings) and bool(self.tray and self.tray.active)
+
+        def on_close_request(self, *_args):
+            if not self._quitting and self.should_close_to_tray():
+                self.hide_to_tray()
+                return True
+            return False
+
+        def hide_to_tray(self):
+            if not self.win or not self.win.get_visible():
+                return
+            self.win.set_visible(False)
+            if not self._hidden_to_tray:
+                self._hidden_to_tray = True
+                self.hold()
+            if self.tray:
+                self.tray.set_window_visible(False)
+
+        def restore_from_tray(self):
+            if not self.win:
+                return
+            if self._hidden_to_tray:
+                self._hidden_to_tray = False
+                self.release()
+            self.win.set_visible(True)
+            if hasattr(self.win, "unminimize"):
+                self.win.unminimize()
+            self.win.present()
+            if self.tray:
+                self.tray.set_window_visible(True)
+
+        def toggle_window(self):
+            if self.win and self.win.get_visible():
+                self.hide_to_tray()
+            else:
+                self.restore_from_tray()
+
+        def on_tray_unavailable(self):
+            # Never leave the window hidden if the tray host vanishes
+            if self._hidden_to_tray:
+                self.restore_from_tray()
+            self.update_tray_hint()
+
+        def update_tray_hint(self):
+            if getattr(self, "tray_none_hint", None) is not None:
+                self.tray_none_hint.set_visible(not bool(self.tray and self.tray.active))
+
+        def quit_app(self):
+            self._quitting = True
+            if self._hidden_to_tray:
+                self._hidden_to_tray = False
+                self.release()
+            if self.tray:
+                self.tray.close()
+            if self.win:
+                self.win.destroy()
+            self.quit()
+
         def do_activate(self):
             if self.win:
-                self.win.present()
+                self.restore_from_tray()
                 return
             self.css = Gtk.CssProvider()
             add = getattr(Gtk, "style_context_add_provider_for_display", None) or \
@@ -3601,15 +4837,25 @@ def gui():
             self.win = Gtk.ApplicationWindow(application=self, title=app_title())
             self.win.set_decorated(False)   # no title bar: i3 manages the window
             self.win.set_default_size(1280, 680)
+            self.win.connect("close-request", self.on_close_request)
             self.build()
             self.win.present()
+            self.tray = SystemTray(
+                on_activate=self.restore_from_tray, on_toggle=self.toggle_window,
+                on_quit=self.quit_app, on_unavailable=self.on_tray_unavailable,
+                on_status_change=self.update_tray_hint)
+            self.tray.start()
+            self.update_tray_hint()
             GLib.timeout_add_seconds(1, self.tick)
             try:    # GLib >= 2.80 moved it to GLibUnix; the old name is deprecated
                 gi.require_version("GLibUnix", "2.0")
                 from gi.repository import GLibUnix
-                GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+                add_signal = GLibUnix.signal_add
             except (ImportError, ValueError, AttributeError):
-                GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+                add_signal = GLib.unix_signal_add
+            add_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                add_signal(GLib.PRIORITY_DEFAULT, sig, lambda *_: (self.quit_app(), False)[1])
             self.transcriber = Transcriber(self.store, on_done=lambda did: GLib.idle_add(
                 lambda: self.refresh_lists() and False))
             self.transcriber.start()
@@ -5423,6 +6669,15 @@ def gui():
             bucket.connect("notify::selected", lambda *_: self.stats_bucket.set_selected(bucket.get_selected()))
             line(T("L_SCN_SET_BUCKET"), bucket)
 
+            # System tray
+            section(T("L_SCN_SET_TRAY"))
+            close_tray = Gtk.CheckButton(label=T("L_SCN_SET_TRAY_CLOSE"), active=close_to_tray_conf(self.settings))
+            close_tray.connect("toggled", lambda w: self.save(close_to_tray=w.get_active()))
+            line("", close_tray)
+            hint(T("L_SCN_SET_TRAY_HINT"))
+            self.tray_none_hint = hint(T("L_SCN_SET_TRAY_NONE"))
+            self.update_tray_hint()
+
             # Recordings
             section(T("L_SCN_SET_REC"))
             keep_box = Gtk.Box(spacing=8)
@@ -5847,6 +7102,8 @@ def gui():
 
         def restart(self):
             """Starts the app again (language, region): the scan ends first."""
+            if self.tray:
+                self.tray.close()
             for sc in self.scanners:
                 sc.stop()
             for sc in self.scanners:
@@ -5916,6 +7173,8 @@ def gui():
                 cr.show_text("%.3f" % (f / 1e6))
 
         def do_shutdown(self):
+            if self.tray:
+                self.tray.close()
             self.stop_clip()
             if self.transcriber:
                 self.transcriber.stopped = True
