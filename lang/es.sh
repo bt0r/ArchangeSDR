@@ -9,8 +9,13 @@ L_SCN_FAV_REMOVE_TIP='Quitar %s de favoritos'
 L_SCN_TAB_FAV='Favoritos'
 L_SCN_TAB_FAV_N='Favoritos (%d+BAN_PARASITE)'
 L_SCN_FAV_HINT='Los favoritos se exploran %d+BAN_PARASITE veces por pasada: un canal activo no se pierde en una exploración grande. Marca con la estrella una línea de voz del registro para añadir uno.'
+<<<<<<< HEAD
 L_SCN_FAV_LINE_1='%d+BAN_PARASITE conversación   última escucha %s'
 L_SCN_FAV_LINE_N='%d+BAN_PARASITE conversaciones   última escucha %s'
+=======
+L_SCN_FAV_LINE_1='%d+BAN_PARASITE conversación · última escucha %s'
+L_SCN_FAV_LINE_N='%d+BAN_PARASITE conversaciones · última escucha %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_FAV_NEVER='aún no escuchada'
 L_SCN_FAV_AUTO='añadido automáticamente'
 L_SCN_FAV_PAUSED='en pausa (desmarcada en los rangos)'
@@ -29,7 +34,11 @@ L_SCN_ERR_RATE='%s no puede muestrear a 2,4 MS/s (%.1f MS/s como máximo): no co
 L_SCN_ERR_READ='No se puede leer el dongle (¿desconectado?)'
 L_SCN_REASON_WIDE='señal ancha (%d+BAN_PARASITE kHz), no es un canal de voz'
 L_SCN_REASON_CONTINUOUS='portadora continua (presente en cada pasada)'
+<<<<<<< HEAD
 L_SCN_REASON_NO_VOICE='sin voz (datos, tono o ruido)   puntuación %.2f'
+=======
+L_SCN_REASON_NO_VOICE='sin voz (datos, tono o ruido) · puntuación %.2f'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_CLI_WINDOW='%s – %s: %d+BAN_PARASITE señal(es)%s'
 L_SCN_CLI_CONTINUOUS=', %d+BAN_PARASITE portadora(s) continua(s)'
 L_SCN_CLI_CANDIDATE='   %s  +%4.1f dB  detectada%s'
@@ -49,6 +58,7 @@ L_SCN_DUR_S='%d+BAN_PARASITE s'
 L_SCN_DUR_MIN='%d+BAN_PARASITE min %02d s'
 L_SCN_DUR_H='%d+BAN_PARASITE h %02d'
 L_SCN_GAIN_AUTO='auto'
+<<<<<<< HEAD
 L_SCN_PARAMS_SHORT='%s (análisis %s)   ventana %.3f–%.3f MHz   sintonía %.3f MHz   %.1f MS/s   escucha %.1f s   ganancia %s   umbral %g dB   SNR +%.1f dB   emisión %.1f s   puntuación %.2f'
 L_SCN_PARAMS_FREQ='Frecuencia: %s   modo %s (demodulación de análisis: %s)'
 L_SCN_PARAMS_WINDOW='Ventana: %.3f – %.3f MHz   dongle sintonizado en %.3f MHz%s'
@@ -57,6 +67,16 @@ L_SCN_PARAMS_DONGLE='Dongle: %s   %.1f MS/s   ganancia %s   escucha %.1f s'
 L_SCN_PARAMS_DETECT='Detección: umbral %g dB   SNR +%.1f dB   ocupación %.0f %%   emisión %.1f s   anchura %.1f kHz'
 L_SCN_PARAMS_VOICE='Voz: puntuación %.2f (≥ 1)   sílabas/pausas %.1f dB (≥ %g)   ritmo 2-10 Hz %.2f (≥ %g)   energía 300-3000 Hz %.2f (≥ %g)'
 L_SCN_PARAMS_VOICED='   tramas sonoras %.2f (≥ %g)'
+=======
+L_SCN_PARAMS_SHORT='%s (análisis %s) · ventana %.3f–%.3f MHz · sintonía %.3f MHz · %.1f MS/s · escucha %.1f s · ganancia %s · umbral %g dB · SNR +%.1f dB · emisión %.1f s · puntuación %.2f'
+L_SCN_PARAMS_FREQ='Frecuencia: %s · modo %s (demodulación de análisis: %s)'
+L_SCN_PARAMS_WINDOW='Ventana: %.3f – %.3f MHz · dongle sintonizado en %.3f MHz%s'
+L_SCN_PARAMS_DIRECT=' · muestreo directo'
+L_SCN_PARAMS_DONGLE='Dongle: %s · %.1f MS/s · ganancia %s · escucha %.1f s'
+L_SCN_PARAMS_DETECT='Detección: umbral %g dB · SNR +%.1f dB · ocupación %.0f %% · emisión %.1f s · anchura %.1f kHz'
+L_SCN_PARAMS_VOICE='Voz: puntuación %.2f (≥ 1) · sílabas/pausas %.1f dB (≥ %g) · ritmo 2-10 Hz %.2f (≥ %g) · energía 300-3000 Hz %.2f (≥ %g)'
+L_SCN_PARAMS_VOICED=' · tramas sonoras %.2f (≥ %g)'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_CAPTURE='Captura: %s'
 L_SCN_RANGES_HINT='Búsqueda rápida en saltos de 2 MHz, escucha donde aparece una señal.'
 L_SCN_ADD_RANGE='+ Añadir un rango'
@@ -74,6 +94,7 @@ L_SCN_IDLE_HINT='Elige los rangos y luego «Escanear».'
 L_SCN_SHOW_PARASITES='Mostrar interferencias'
 L_SCN_PARASITES_TIP='Señales descartadas: portadoras continuas, señales anchas, datos, tonos'
 L_SCN_TAB_LOG='Registro de detecciones'
+<<<<<<< HEAD
 L_SCN_ESTIMATE_1='%d+BAN_PARASITE salto de búsqueda   una pasada ≈ %s + las escuchas'
 L_SCN_ESTIMATE_N='%d+BAN_PARASITE saltos de búsqueda   una pasada ≈ %s + las escuchas'
 L_SCN_NO_RANGE_CHECKED='Ningún rango marcado'
@@ -81,6 +102,15 @@ L_SCN_RANGE_LINE_1='%s – %s   %s   %d+BAN_PARASITE salto'
 L_SCN_RANGE_LINE_N='%s – %s   %s   %d+BAN_PARASITE saltos'
 L_SCN_RANGE_TIP='Modo %s%s'
 L_SCN_RANGE_TIP_HF='   HF: se recomienda RTL-SDR Blog V4'
+=======
+L_SCN_ESTIMATE_1='%d+BAN_PARASITE salto de búsqueda · una pasada ≈ %s + las escuchas'
+L_SCN_ESTIMATE_N='%d+BAN_PARASITE saltos de búsqueda · una pasada ≈ %s + las escuchas'
+L_SCN_NO_RANGE_CHECKED='Ningún rango marcado'
+L_SCN_RANGE_LINE_1='%s – %s · %s · %d+BAN_PARASITE salto'
+L_SCN_RANGE_LINE_N='%s – %s · %s · %d+BAN_PARASITE saltos'
+L_SCN_RANGE_TIP='Modo %s%s'
+L_SCN_RANGE_TIP_HF=' · HF: se recomienda RTL-SDR Blog V4'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_EDIT='Editar'
 L_SCN_DELETE='Eliminar'
 L_SCN_NO_RANGES='Sin rangos: «+ Añadir un rango» o «Restablecer» (%s).'
@@ -92,7 +122,11 @@ L_SCN_FROM='Inicio (MHz)'
 L_SCN_TO='Fin (MHz)'
 L_SCN_MODE='Modo'
 L_SCN_GROUP='Grupo'
+<<<<<<< HEAD
 L_SCN_MODES_HINT='NFM / AM / USB / LSB: búsqueda de conversaciones   WFM: emisoras de radio FM'
+=======
+L_SCN_MODES_HINT='NFM / AM / USB / LSB: búsqueda de conversaciones · WFM: emisoras de radio FM'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_CANCEL='Cancelar'
 L_SCN_SAVE='Guardar'
 L_SCN_ERR_END='El final debe estar por encima del inicio.'
@@ -101,11 +135,16 @@ L_SCN_CHECK_ONE='Marca al menos un rango.'
 L_SCN_OPENING='Abriendo el dongle…'
 L_SCN_STOPPING='Deteniendo el escaneo…'
 L_SCN_PAUSING='Pausando…'
+<<<<<<< HEAD
 L_SCN_SCAN_DONGLE='Escaneo n.º %d+BAN_PARASITE   dongle %s'
+=======
+L_SCN_SCAN_DONGLE='Escaneo n.º %d+BAN_PARASITE · dongle %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_PHASE_SURVEY='Búsqueda'
 L_SCN_PHASE_LISTEN='Escucha'
 L_SCN_PHASE_RECORD='Grabación'
 L_SCN_PHASE_REVISIT='Nueva comprobación'
+<<<<<<< HEAD
 L_SCN_PROGRESS='Pasada %d+BAN_PARASITE   salto %d+BAN_PARASITE / %d+BAN_PARASITE'
 L_SCN_SUB_STATIONS_1='Escaneo n.º %d+BAN_PARASITE   %d+BAN_PARASITE emisora de radio FM aquí'
 L_SCN_SUB_STATIONS_N='Escaneo n.º %d+BAN_PARASITE   %d+BAN_PARASITE emisoras de radio FM aquí'
@@ -127,15 +166,46 @@ L_SCN_ERROR='Error: %s'
 L_SCN_JOINING='Escaneo en pausa   abriendo %s (%s) en %s…'
 L_SCN_NO_GQRX='GQRX no está instalado'
 L_SCN_PARASITE_ROW='Interferencia   %s'
+=======
+L_SCN_PROGRESS='Pasada %d+BAN_PARASITE · salto %d+BAN_PARASITE / %d+BAN_PARASITE'
+L_SCN_SUB_STATIONS_1='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE emisora de radio FM aquí'
+L_SCN_SUB_STATIONS_N='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE emisoras de radio FM aquí'
+L_SCN_SUB_SPOTTED_1='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE señal detectada'
+L_SCN_SUB_SPOTTED_N='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE señales detectadas'
+L_SCN_SUB_TODO=', %d+BAN_PARASITE por escuchar'
+L_SCN_SUB_MUTED_1=', %d+BAN_PARASITE silenciada (ya escuchada sin voz)'
+L_SCN_SUB_MUTED_N=', %d+BAN_PARASITE silenciadas (ya escuchadas sin voz)'
+L_SCN_SUB_SIGNALS_1='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE señal aquí, %d+BAN_PARASITE con voz'
+L_SCN_SUB_SIGNALS_N='Escaneo n.º %d+BAN_PARASITE · %d+BAN_PARASITE señales aquí, %d+BAN_PARASITE con voz'
+L_SCN_SUB_RECORDING='Grabando %s · %s'
+L_SCN_SUB_REC_SILENT=' · en silencio desde hace %.0f s / %.0f'
+L_SCN_SUB_REC_DONE='%s terminada (%s)'
+L_SCN_SUB_IGNORED_1=' · %d+BAN_PARASITE portadora continua ignorada'
+L_SCN_SUB_IGNORED_N=' · %d+BAN_PARASITE portadoras continuas ignoradas'
+L_SCN_NOTIFY_TITLE='Frecuencia activa: %s'
+L_SCN_PAUSED='Escaneo n.º %d+BAN_PARASITE en pausa'
+L_SCN_ERROR='Error: %s'
+L_SCN_JOINING='Escaneo en pausa · abriendo %s (%s) en %s…'
+L_SCN_NO_GQRX='GQRX no está instalado'
+L_SCN_PARASITE_ROW='Interferencia · %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_REJECTED='señal descartada'
 L_SCN_CLIP_TIP='Los primeros segundos, los que provocaron la detección'
 L_SCN_REC_TIP='Toda la conversación, grabada hasta 20 s sin emisión, pausas incluidas (%s)'
 L_SCN_REVEAL_TIP='Mostrar el archivo en el explorador de archivos (%s)'
+<<<<<<< HEAD
 L_SCN_NO_FILE_MANAGER='No se encontró ningún explorador de archivos   el archivo: %s'
 L_SCN_JOIN='Unirse'
 L_SCN_JOIN_TIP='Pausa el escaneo y abre %s en %s con %s («Reanudar» continúa el escaneo donde estaba)'
 L_SCN_LOG_LINE_1='%s → %s   %d+BAN_PARASITE vez   +%.0f dB   escaneo n.º %d+BAN_PARASITE'
 L_SCN_LOG_LINE_N='%s → %s   %d+BAN_PARASITE veces   +%.0f dB   escaneo n.º %d+BAN_PARASITE'
+=======
+L_SCN_NO_FILE_MANAGER='No se encontró ningún explorador de archivos · el archivo: %s'
+L_SCN_JOIN='Unirse'
+L_SCN_JOIN_TIP='Pausa el escaneo y abre %s en %s con %s («Reanudar» continúa el escaneo donde estaba)'
+L_SCN_LOG_LINE_1='%s → %s · %d+BAN_PARASITE vez · +%.0f dB · escaneo n.º %d+BAN_PARASITE'
+L_SCN_LOG_LINE_N='%s → %s · %d+BAN_PARASITE veces · +%.0f dB · escaneo n.º %d+BAN_PARASITE'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_NO_DETECTIONS='Ninguna detección por ahora.'
 L_SCN_SPEC_VOICE='%.4f voz'
 L_SCN_SPEC_CONTINUOUS='%.4f continua'
@@ -144,7 +214,11 @@ L_SCN_SPEC_MUTED='%.4f silenciada'
 L_SCN_SPEC_TODO='%.4f por escuchar'
 
 # Frecuencias bloqueadas / permitidas
+<<<<<<< HEAD
 L_SCN_REASON_BANNED='%s   bloqueada tras %d+BAN_PARASITE escuchas sin voz'
+=======
+L_SCN_REASON_BANNED='%s · bloqueada tras %d+BAN_PARASITE escuchas sin voz'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_CLI_BANNED=' (bloqueada)'
 L_SCN_CLI_WHITE='permitida: capturada'
 L_SCN_SPEC_BANNED='%.4f bloqueada'
@@ -164,7 +238,11 @@ L_SCN_UNBAN_TIP='Volver a escuchar esta frecuencia (la cuenta vuelve a cero)'
 # Receptores (varias llaves)
 L_SCN_DEVICES_REFRESH='Volver a buscar las llaves conectadas'
 L_SCN_NO_DEVICE='Ningún receptor conectado.'
+<<<<<<< HEAD
 L_SCN_DEV_LINE='N.º %s   %s'
+=======
+L_SCN_DEV_LINE='N.º %s · %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_DEV_TUNER_UNKNOWN='sintonizador conocido tras su primer escaneo'
 L_SCN_DEV_TIP='Escanear con este receptor. Con varios marcados se reparten los rangos: cada uno toma primero lo que solo él puede sintonizar, y dos nunca escanean la misma frecuencia.'
 L_SCN_DEV_DIALOG='Receptor'
@@ -177,7 +255,11 @@ L_SCN_DEV_HF_NO='No'
 L_SCN_DEV_HF_HINT='La RTL-SDR Blog V4 tiene un conversor de HF; la Blog V3 y las llaves modificadas usan el muestreo directo. Las demás no reciben por debajo de 24 MHz.'
 L_SCN_DEV_ID='Identificador %s (índice USB %d+BAN_PARASITE). Dos llaves con el mismo número de serie: dele a cada una el suyo con rtl_eeprom -s.'
 L_SCN_DEV_ID_SOAPY='Identificador %s (SoapySDR, controlador %s). La ganancia es la ganancia total del receptor, repartida entre sus etapas por SoapySDR.'
+<<<<<<< HEAD
 L_SCN_ESTIMATE_DEVS='   repartido entre %d+BAN_PARASITE receptores'
+=======
+L_SCN_ESTIMATE_DEVS=' · repartido entre %d+BAN_PARASITE receptores'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_CHECK_DEVICE='Marque al menos un receptor.'
 L_SCN_DEV_MISSING='Ya no está conectado: %s'
 L_SCN_DEV_STOPPED='Receptor detenido'
@@ -195,9 +277,15 @@ L_SCN_STATS_TO='Al %s'
 L_SCN_STATS_ALL_DEVICES='Todos los receptores'
 L_SCN_STATS_DEV_NONE='Antes del seguimiento de receptores'
 L_SCN_STATS_PARASITES='Mostrar interferencias'
+<<<<<<< HEAD
 L_SCN_STATS_SUMMARY_1='%d+BAN_PARASITE frecuencia   %d+BAN_PARASITE capturas con voz   %d+BAN_PARASITE interferencias'
 L_SCN_STATS_SUMMARY_N='%d+BAN_PARASITE frecuencias   %d+BAN_PARASITE capturas con voz   %d+BAN_PARASITE interferencias'
 L_SCN_STATS_TOP='   la más interferida: %s (%d+BAN_PARASITE)'
+=======
+L_SCN_STATS_SUMMARY_1='%d+BAN_PARASITE frecuencia · %d+BAN_PARASITE capturas con voz · %d+BAN_PARASITE interferencias'
+L_SCN_STATS_SUMMARY_N='%d+BAN_PARASITE frecuencias · %d+BAN_PARASITE capturas con voz · %d+BAN_PARASITE interferencias'
+L_SCN_STATS_TOP=' · la más interferida: %s (%d+BAN_PARASITE)'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_STATS_EMPTY='Ninguna captura en este periodo.'
 L_SCN_STATS_AXIS='capturas'
 
@@ -229,7 +317,11 @@ L_SCN_F_SNR_ALL='Cualquier SNR'
 L_SCN_F_SCORE_ALL='Cualquier puntuación'
 L_SCN_F_SCORE_TIP='Puntuación de voz: 1 es el umbral, más alto es voz más clara'
 L_SCN_F_SCAN_ALL='Todos los escaneos'
+<<<<<<< HEAD
 L_SCN_F_SCAN='Escaneo n.º %d+BAN_PARASITE   %s   %s'
+=======
+L_SCN_F_SCAN='Escaneo n.º %d+BAN_PARASITE · %s · %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_F_COUNT_1='%d+BAN_PARASITE detección'
 L_SCN_F_COUNT_N='%d+BAN_PARASITE detecciones'
 L_SCN_PAGE_PREV='Anterior'
@@ -309,7 +401,11 @@ L_SCN_LISTEN='Escuchar (%s)'
 L_SCN_DUR_S_DEC='%s s'
 L_SCN_DECIMAL=','
 L_SCN_SET_TR_FILE='Archivo del modelo'
+<<<<<<< HEAD
 L_SCN_SET_TR_MODEL_ITEM='%s   %s   %s   %s'
+=======
+L_SCN_SET_TR_MODEL_ITEM='%s · %s · %s · %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_SET_TR_INSTALL='Instalar (%s)'
 L_SCN_SET_TR_INSTALLED='instalado ✓'
 L_SCN_SET_TR_NOT_INSTALLED='por instalar'
@@ -371,7 +467,11 @@ L_SCN_SET_NTFY_LAST_ERR='Última notificación no enviada: %s'
 L_SCN_NTFY_ERR_URL='la URL debe tener la forma https://ntfy.sh/<tema>'
 L_SCN_NTFY_TEST_TITLE='ArchangeSDR'
 L_SCN_NTFY_TEST_MSG='Prueba: las notificaciones funcionan.'
+<<<<<<< HEAD
 L_SCN_NTFY_MSG='Voz   %s   puntuación %.2f   +%.0f dB   %s   %s   %s'
+=======
+L_SCN_NTFY_MSG='Voz · %s · puntuación %.2f · +%.0f dB · %s · %s · %s'
+>>>>>>> c68e745 (feat(parasites-toggles): push feature/parasites-toggles and finalize auto-ban toggle, purge, filters)
 L_SCN_NTFY_PREVIEW='(la grabación supera los %d+BAN_PARASITE MB: se adjunta su vista previa de 2,5 s)'
 L_SCN_NTFY_TRANSCRIPT='«%s»'
 L_SCN_SET_PARASITE_AUTO='Añadir automáticamente frecuencias a los parásitos'

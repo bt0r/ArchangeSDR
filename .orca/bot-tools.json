@@ -9,6 +9,11 @@
       "name": "notion",
       "url": "https://mcp.notion.com/mcp",
       "credential": "wsE7ViQ7D9tvkzG0"
+    },
+    {
+      "name": "linear",
+      "command": "linear",
+      "args": []
     }
   ]
 }
