@@ -423,8 +423,8 @@ def P(key, n, *args):
 
 def version_file_lines():
     """The build's version manifest (version/ next to the program), written by install.sh: line 1 is the
-    version number, line 2 the short hash of the commit. No file at all (a run from the source tree, or a
-    copy without it): None."""
+    tag of the build (its version number), line 2 its commit. No file at all (a run from the source tree,
+    or a copy without it): None."""
     try:
         with open(VERSION_FILE, encoding="utf-8") as f:
             return f.read().splitlines()
@@ -432,36 +432,43 @@ def version_file_lines():
         return None
 
 
-def build_version():
-    """The build's version number: line 1 of the version manifest, else the commit the program file came
-    from in the source tree (its 6-character short hash), else 'unknown'."""
-    lines = version_file_lines()
-    if lines and lines[0].strip():
-        return lines[0].strip()
-    return build_hash()
+def source_build():
+    """[tag, commit] of the checkout the program runs from, when it runs from its own source tree (APP_DIR
+    is the top of a git repository): the nearest tag (the version a commit after a release still carries)
+    and the commit checked out. git runs in APP_DIR, never in the current folder; a copy that merely sits
+    inside another repository (a HOME kept in git) is not that repository's build: None."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+
+    def git(*args):
+        try:
+            out = subprocess.run(["git", "-C", APP_DIR] + list(args), capture_output=True, text=True,
+                                 timeout=5, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout.strip() if out.returncode == 0 else ""
+
+    top = git("rev-parse", "--show-toplevel")
+    if not top or os.path.realpath(top) != os.path.realpath(APP_DIR):
+        return None
+    return [git("describe", "--tags", "--abbrev=0"), git("rev-parse", "HEAD")]
 
 
-def build_hash():
-    """The short build hash (6 characters): line 2 of the version manifest, else the commit the program
-    file came from (git, from the source tree), else 'unknown'. Never a runtime checkout of another repo:
-    only the commit that last touched the program file itself."""
+def build_info():
+    """(version, hash) of the build: the manifest install.sh wrote, else the source tree's git; the
+    version without its tag's 'v', the hash cut to 6 characters, 'unknown' for what neither knows."""
     lines = version_file_lines()
-    if lines and len(lines) > 1 and lines[1].strip():
-        return lines[1].strip()[:6]
-    try:
-        out = subprocess.run(["git", "log", "-1", "--format=%h", "--", "archangesdr"],
-                             capture_output=True, text=True, timeout=5)
-        if out.returncode == 0 and out.stdout.strip():
-            return out.stdout.strip()[:6]
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return "unknown"
+    if lines is None:
+        lines = source_build() or []
+    tag, commit = [x.strip() for x in (lines + ["", ""])[:2]]
+    if tag[:1] == "v":
+        tag = tag[1:]
+    return tag or "unknown", commit[:6] or "unknown"
 
 
 def version_string():
     """'v<version> (build <hash>)': the one string showing the build, read by the window title and the
     bottom of the settings page from this function only, never copied."""
-    return "v%s (build %s)" % (build_version(), build_hash())
+    return "v%s (build %s)" % build_info()
 
 
 def app_title():

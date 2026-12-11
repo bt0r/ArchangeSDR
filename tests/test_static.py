@@ -85,7 +85,7 @@ class Icons(unittest.TestCase):
 class Version(unittest.TestCase):
     """The version and the build hash are shown once (the window title, the bottom of the settings page),
     from a single source: the build's version manifest (version/ next to the program, written by
-    install.sh), else the commit the program file came from."""
+    install.sh), else the git checkout the program runs from (tests/test_install.py, end to end)."""
 
     def test_version_string_format(self):
         """'v<version> (build <hash>)': the version number, the 6-character short hash of the build."""
@@ -105,6 +105,21 @@ class Version(unittest.TestCase):
                 f.write("1.2.3\na1b2c3d4e5\n")
             self.assertEqual(a.version_string(), want)
             self.assertEqual(a.app_title(), "%s - %s" % (a.T("L_SCN_TITLE"), want))
+        finally:
+            os.remove(a.VERSION_FILE)
+
+    def test_manifest_tag_and_missing_values(self):
+        """install.sh writes the tag as is ('v1.2.3') and 'unknown' for what it could not tell: the string
+        drops the tag's 'v' and never shows an empty field."""
+        a = app()
+        a.VERSION_FILE = os.path.join(a.TEST_HOME, "version")
+        try:
+            for text, want in (("v1.2.3\na1b2c3d4e5f6\n", "v1.2.3 (build a1b2c3)"),
+                               ("unknown\na1b2c3d4e5f6\n", "vunknown (build a1b2c3)"),
+                               ("\n\n", "vunknown (build unknown)")):
+                with open(a.VERSION_FILE, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(a.version_string(), want, repr(text))
         finally:
             os.remove(a.VERSION_FILE)
 
