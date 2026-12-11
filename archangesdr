@@ -248,6 +248,12 @@ def recording_conf():
     return days, bool(s.get("record_squelch", False)), bool(s.get("preview_alert", False))
 
 
+def close_to_tray_conf(settings=None):
+    """Whether closing the main window hides it to the system tray (on by default)."""
+    s = load_settings() if settings is None else settings
+    return bool(s.get("close_to_tray", True))
+
+
 def pcm16(audio):
     return (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
 
@@ -3221,6 +3227,412 @@ def page_numbers(page, pages):
     return out
 
 
+# --- System tray (StatusNotifierItem + DBusMenu over Gio.DBus, no extra dependency) -----------------
+
+SNI_WATCHER = "org.kde.StatusNotifierWatcher"
+SNI_WATCHER_PATH = "/StatusNotifierWatcher"
+SNI_IFACE = "org.kde.StatusNotifierItem"
+SNI_PATH = "/StatusNotifierItem"
+DBUSMENU_IFACE = "com.canonical.dbusmenu"
+DBUSMENU_PATH = "/MenuBar"
+
+SNI_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <method name="ContextMenu">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Activate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="SecondaryActivate">
+      <arg name="x" type="i" direction="in"/>
+      <arg name="y" type="i" direction="in"/>
+    </method>
+    <method name="Scroll">
+      <arg name="delta" type="i" direction="in"/>
+      <arg name="orientation" type="s" direction="in"/>
+    </method>
+    <signal name="NewTitle"/>
+    <signal name="NewIcon"/>
+    <signal name="NewAttentionIcon"/>
+    <signal name="NewOverlayIcon"/>
+    <signal name="NewToolTip"/>
+    <signal name="NewStatus">
+      <arg name="status" type="s"/>
+    </signal>
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="WindowId" type="u" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+    <property name="OverlayIconName" type="s" access="read"/>
+    <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionIconName" type="s" access="read"/>
+    <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionMovieName" type="s" access="read"/>
+    <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+  </interface>
+</node>
+"""
+
+DBUSMENU_XML = """
+<node>
+  <interface name="com.canonical.dbusmenu">
+    <method name="GetLayout">
+      <arg name="parentId" type="i" direction="in"/>
+      <arg name="recursionDepth" type="i" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="revision" type="u" direction="out"/>
+      <arg name="layout" type="(ia{sv}av)" direction="out"/>
+    </method>
+    <method name="GetGroupProperties">
+      <arg name="ids" type="ai" direction="in"/>
+      <arg name="propertyNames" type="as" direction="in"/>
+      <arg name="properties" type="a(ia{sv})" direction="out"/>
+    </method>
+    <method name="GetProperty">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="value" type="v" direction="out"/>
+    </method>
+    <method name="Event">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="eventId" type="s" direction="in"/>
+      <arg name="data" type="v" direction="in"/>
+      <arg name="timestamp" type="u" direction="in"/>
+    </method>
+    <method name="EventGroup">
+      <arg name="events" type="a(isvu)" direction="in"/>
+      <arg name="idErrors" type="ai" direction="out"/>
+    </method>
+    <method name="AboutToShow">
+      <arg name="id" type="i" direction="in"/>
+      <arg name="needUpdate" type="b" direction="out"/>
+    </method>
+    <method name="AboutToShowGroup">
+      <arg name="ids" type="ai" direction="in"/>
+      <arg name="updatesNeeded" type="ai" direction="out"/>
+      <arg name="idErrors" type="ai" direction="out"/>
+    </method>
+    <signal name="ItemsPropertiesUpdated">
+      <arg name="updatedProps" type="a(ia{sv})"/>
+      <arg name="removedProps" type="a(ias)"/>
+    </signal>
+    <signal name="LayoutUpdated">
+      <arg name="revision" type="u"/>
+      <arg name="parent" type="i"/>
+    </signal>
+    <signal name="ItemActivationRequested">
+      <arg name="id" type="i"/>
+      <arg name="timestamp" type="u"/>
+    </signal>
+    <property name="Version" type="u" access="read"/>
+    <property name="TextDirection" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconThemePath" type="as" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def tray_icon_pixmap(size=24, rgb=(224, 154, 180)):
+    """ARGB32 big-endian fallback icon (antenna + radio waves) for SNI hosts that ignore IconThemePath."""
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+    cx = (size - 1) / 2.0
+    cy = size * 0.45
+    dx, dy = x - cx, y - cy
+    r = np.hypot(dx, dy)
+    ang = np.abs(np.arctan2(dy, np.abs(dx)))
+    mask = r <= size * 0.11                                          # central dot
+    mask |= (np.abs(dx) <= size * 0.055) & (y >= cy) & (y <= size * 0.90)   # mast
+    for rad in (size * 0.27, size * 0.42):                           # left and right waves
+        mask |= (np.abs(r - rad) <= size * 0.048) & (ang <= 0.82)
+    px = np.zeros((size, size, 4), dtype=np.uint8)
+    px[mask] = (255, rgb[0], rgb[1], rgb[2])
+    return size, size, px.tobytes()
+
+
+class SystemTray:
+    """StatusNotifierItem + DBusMenu over the session bus: works on GTK 4 without libappindicator or
+    pystray. Stays inactive (never crashes) when there is no session bus or no StatusNotifier host."""
+
+    ITEM_TOGGLE = 1
+    ITEM_SEP = 2
+    ITEM_QUIT = 3
+
+    def __init__(self, on_activate, on_toggle, on_quit, on_unavailable=None, bus=None):
+        self.on_activate = on_activate
+        self.on_toggle = on_toggle
+        self.on_quit = on_quit
+        self.on_unavailable = on_unavailable
+        self._bus = bus
+        self.bus = None
+        self.active = False
+        self.window_visible = True
+        self._revision = 1
+        self._sni_reg = 0
+        self._menu_reg = 0
+        self._watch_id = 0
+        self._subs = []
+        self._registered = False
+        self._pixmap = [tray_icon_pixmap()]
+        self._icon_path = os.path.join(APP_DIR, "icons")
+        self._Gio = None
+        self._GLib = None
+
+    def start(self):
+        """Exports the SNI and DBusMenu objects and watches StatusNotifierWatcher. Returns True if
+        connected to the session bus (active becomes True once a tray host is confirmed)."""
+        try:
+            from gi.repository import Gio, GLib
+            self._Gio, self._GLib = Gio, GLib
+            self.bus = self._bus if self._bus is not None else Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            if self.bus is None:
+                return False
+            sni_info = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
+            menu_info = Gio.DBusNodeInfo.new_for_xml(DBUSMENU_XML).interfaces[0]
+            self._sni_reg = self.bus.register_object(SNI_PATH, sni_info, self._sni_call, self._sni_get, None)
+            self._menu_reg = self.bus.register_object(DBUSMENU_PATH, menu_info, self._menu_call, self._menu_get, None)
+            for sig in ("StatusNotifierHostRegistered", "StatusNotifierHostUnregistered"):
+                self._subs.append(self.bus.signal_subscribe(
+                    SNI_WATCHER, SNI_WATCHER, sig, SNI_WATCHER_PATH, None,
+                    Gio.DBusSignalFlags.NONE, self._on_host_signal))
+            self._watch_id = Gio.bus_watch_name_on_connection(
+                self.bus, SNI_WATCHER, Gio.BusNameWatcherFlags.NONE,
+                self._on_watcher_appeared, self._on_watcher_vanished)
+            return True
+        except Exception:
+            self.close()
+            return False
+
+    def _set_active(self, active):
+        was = self.active
+        self.active = bool(active)
+        if was and not self.active and self.on_unavailable:
+            self.on_unavailable()
+
+    def _on_watcher_appeared(self, _conn, _name, _owner):
+        self._registered = False
+        self._register_item()
+        self._query_host_registered()
+
+    def _on_watcher_vanished(self, _conn, _name):
+        self._registered = False
+        self._set_active(False)
+
+    def _on_host_signal(self, _conn, _sender, _path, _iface, signal_name, _params):
+        if signal_name == "StatusNotifierHostRegistered":
+            if not self._registered:
+                self._register_item()
+            self._query_host_registered()
+        else:
+            self._query_host_registered()
+
+    def _register_item(self):
+        if not self.bus:
+            return
+        Gio, GLib = self._Gio, self._GLib
+        self.bus.call(
+            SNI_WATCHER, SNI_WATCHER_PATH, SNI_WATCHER, "RegisterStatusNotifierItem",
+            GLib.Variant("(s)", (SNI_PATH,)), None, Gio.DBusCallFlags.NONE, 2000, None,
+            self._on_register_done)
+
+    def _on_register_done(self, conn, res):
+        try:
+            conn.call_finish(res)
+            self._registered = True
+            self._query_host_registered()
+        except Exception:
+            self._registered = False
+            self._set_active(False)
+
+    def _query_host_registered(self):
+        if not self.bus:
+            return
+        Gio, GLib = self._Gio, self._GLib
+        self.bus.call(
+            SNI_WATCHER, SNI_WATCHER_PATH, "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", (SNI_WATCHER, "IsStatusNotifierHostRegistered")),
+            GLib.VariantType.new("(v)"), Gio.DBusCallFlags.NONE, 2000, None,
+            self._on_host_query_done)
+
+    def _on_host_query_done(self, conn, res):
+        try:
+            val = conn.call_finish(res).unpack()[0]
+            self._set_active(bool(val) and self._registered)
+        except Exception:
+            self._set_active(False)
+
+    def set_window_visible(self, visible):
+        visible = bool(visible)
+        if visible == self.window_visible:
+            return
+        self.window_visible = visible
+        self._revision += 1
+        if not self.bus or not self._menu_reg:
+            return
+        GLib = self._GLib
+        props = self._item_props(self.ITEM_TOGGLE)
+        try:
+            self.bus.emit_signal(
+                None, DBUSMENU_PATH, DBUSMENU_IFACE, "ItemsPropertiesUpdated",
+                GLib.Variant("(a(ia{sv})a(ias))", ([(self.ITEM_TOGGLE, props)], [])))
+            self.bus.emit_signal(
+                None, DBUSMENU_PATH, DBUSMENU_IFACE, "LayoutUpdated",
+                GLib.Variant("(ui)", (self._revision, 0)))
+        except Exception:
+            pass
+
+    def _sni_get(self, _conn, _sender, _path, _iface, prop):
+        GLib = self._GLib
+        title = T("L_SCN_TITLE")
+        table = {
+            "Category": GLib.Variant("s", "ApplicationStatus"),
+            "Id": GLib.Variant("s", "archangesdr"),
+            "Title": GLib.Variant("s", title),
+            "Status": GLib.Variant("s", "Active"),
+            "WindowId": GLib.Variant("u", 0),
+            "IconThemePath": GLib.Variant("s", self._icon_path),
+            "IconName": GLib.Variant("s", "archangesdr-tray-symbolic"),
+            "IconPixmap": GLib.Variant("a(iiay)", self._pixmap),
+            "OverlayIconName": GLib.Variant("s", ""),
+            "OverlayIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionIconName": GLib.Variant("s", ""),
+            "AttentionIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionMovieName": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], title, app_title())),
+            "ItemIsMenu": GLib.Variant("b", False),
+            "Menu": GLib.Variant("o", DBUSMENU_PATH),
+        }
+        return table.get(prop)
+
+    def _sni_call(self, _conn, _sender, _path, _iface, method, _params, invocation):
+        if method == "Activate":
+            self.on_activate()
+        elif method == "SecondaryActivate":
+            self.on_toggle()
+        invocation.return_value(None)
+
+    def _item_props(self, item_id):
+        GLib = self._GLib
+        if item_id == 0:
+            return {"children-display": GLib.Variant("s", "submenu")}
+        if item_id == self.ITEM_TOGGLE:
+            lbl = T("L_SCN_TRAY_HIDE") if self.window_visible else T("L_SCN_TRAY_SHOW")
+            return {"label": GLib.Variant("s", lbl), "enabled": GLib.Variant("b", True),
+                    "visible": GLib.Variant("b", True)}
+        if item_id == self.ITEM_SEP:
+            return {"type": GLib.Variant("s", "separator"), "visible": GLib.Variant("b", True)}
+        if item_id == self.ITEM_QUIT:
+            return {"label": GLib.Variant("s", T("L_SCN_TRAY_QUIT")), "enabled": GLib.Variant("b", True),
+                    "visible": GLib.Variant("b", True)}
+        return {}
+
+    def _filter_props(self, props, names):
+        if not names:
+            return props
+        return {k: v for k, v in props.items() if k in names}
+
+    def _menu_layout(self, parent_id, depth, names):
+        GLib = self._GLib
+        children = []
+        if parent_id == 0 and depth != 0:
+            for cid in (self.ITEM_TOGGLE, self.ITEM_SEP, self.ITEM_QUIT):
+                children.append(GLib.Variant("(ia{sv}av)", (cid, self._filter_props(self._item_props(cid), names), [])))
+        return (parent_id, self._filter_props(self._item_props(parent_id), names), children)
+
+    def _menu_get(self, _conn, _sender, _path, _iface, prop):
+        GLib = self._GLib
+        table = {
+            "Version": GLib.Variant("u", 3),
+            "TextDirection": GLib.Variant("s", "ltr"),
+            "Status": GLib.Variant("s", "normal"),
+            "IconThemePath": GLib.Variant("as", [self._icon_path]),
+        }
+        return table.get(prop)
+
+    def _handle_menu_event(self, item_id, event_id):
+        if event_id != "clicked":
+            return True
+        if item_id == self.ITEM_TOGGLE:
+            self.on_toggle()
+            return True
+        if item_id == self.ITEM_QUIT:
+            self.on_quit()
+            return True
+        return False
+
+    def _menu_call(self, _conn, _sender, _path, _iface, method, params, invocation):
+        GLib = self._GLib
+        args = params.unpack()
+        if method == "GetLayout":
+            parent_id, depth, names = args
+            layout = self._menu_layout(parent_id, depth, names)
+            invocation.return_value(GLib.Variant("(u(ia{sv}av))", (self._revision, layout)))
+        elif method == "GetGroupProperties":
+            ids, names = args
+            out = [(i, self._filter_props(self._item_props(i), names)) for i in ids if self._item_props(i)]
+            invocation.return_value(GLib.Variant("(a(ia{sv}))", (out,)))
+        elif method == "GetProperty":
+            item_id, name = args
+            val = self._item_props(item_id).get(name)
+            if val is None:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "unknown property")
+            else:
+                invocation.return_value(GLib.Variant("(v)", (val,)))
+        elif method == "Event":
+            item_id, event_id, _data, _ts = args
+            self._handle_menu_event(item_id, event_id)
+            invocation.return_value(None)
+        elif method == "EventGroup":
+            (events,) = args
+            errs = []
+            for item_id, event_id, _data, _ts in events:
+                if not self._handle_menu_event(item_id, event_id):
+                    errs.append(item_id)
+            invocation.return_value(GLib.Variant("(ai)", (errs,)))
+        elif method == "AboutToShow":
+            invocation.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            invocation.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:
+            invocation.return_value(None)
+
+    def close(self):
+        self._registered = False
+        self.active = False
+        if self._watch_id and self._Gio:
+            try:
+                self._Gio.bus_unwatch_name(self._watch_id)
+            except Exception:
+                pass
+            self._watch_id = 0
+        if self.bus:
+            for sub in self._subs:
+                try:
+                    self.bus.signal_unsubscribe(sub)
+                except Exception:
+                    pass
+            self._subs = []
+            for reg_attr in ("_sni_reg", "_menu_reg"):
+                reg = getattr(self, reg_attr)
+                if reg:
+                    try:
+                        self.bus.unregister_object(reg)
+                    except Exception:
+                        pass
+                    setattr(self, reg_attr, 0)
+            self.bus = None
+
+
 def gui():
     # GTK 4 can hang at start waiting for the XDG desktop portal (none under i3, a stuck one seen under
     # Hyprland); the scanner does not need it
@@ -3531,6 +3943,9 @@ def gui():
             self.rules_filter = None   # the interference's filters (its own, the journal's are not shared)
             self.compact = False       # action buttons as icons only (a narrow list)
             self.pagers = {}           # ListBox → (its pager, its scrolled window)
+            self.tray = None
+            self._quitting = False
+            self._hidden_to_tray = False
 
         FILL_SLICE_S = 0.1         # s of row building per refresh: shorter, GTK lays the list out again more often
 
@@ -3588,9 +4003,64 @@ def gui():
             if hasattr(self, "stats_area"):
                 self.stats_area.queue_draw()
 
+        # System tray ---------------------------------------------------------------------------------
+        def should_close_to_tray(self):
+            return close_to_tray_conf(self.settings) and bool(self.tray and self.tray.active)
+
+        def on_close_request(self, *_args):
+            if not self._quitting and self.should_close_to_tray():
+                self.hide_to_tray()
+                return True
+            return False
+
+        def hide_to_tray(self):
+            if not self.win or not self.win.get_visible():
+                return
+            self.win.set_visible(False)
+            if not self._hidden_to_tray:
+                self._hidden_to_tray = True
+                self.hold()
+            if self.tray:
+                self.tray.set_window_visible(False)
+
+        def restore_from_tray(self):
+            if not self.win:
+                return
+            if self._hidden_to_tray:
+                self._hidden_to_tray = False
+                self.release()
+            self.win.set_visible(True)
+            if hasattr(self.win, "unminimize"):
+                self.win.unminimize()
+            self.win.present()
+            if self.tray:
+                self.tray.set_window_visible(True)
+
+        def toggle_window(self):
+            if self.win and self.win.get_visible():
+                self.hide_to_tray()
+            else:
+                self.restore_from_tray()
+
+        def on_tray_unavailable(self):
+            # Never leave the window hidden if the tray host vanishes
+            if self._hidden_to_tray:
+                self.restore_from_tray()
+
+        def quit_app(self):
+            self._quitting = True
+            if self._hidden_to_tray:
+                self._hidden_to_tray = False
+                self.release()
+            if self.tray:
+                self.tray.close()
+            if self.win:
+                self.win.destroy()
+            self.quit()
+
         def do_activate(self):
             if self.win:
-                self.win.present()
+                self.restore_from_tray()
                 return
             self.css = Gtk.CssProvider()
             add = getattr(Gtk, "style_context_add_provider_for_display", None) or \
@@ -3601,15 +4071,23 @@ def gui():
             self.win = Gtk.ApplicationWindow(application=self, title=app_title())
             self.win.set_decorated(False)   # no title bar: i3 manages the window
             self.win.set_default_size(1280, 680)
+            self.win.connect("close-request", self.on_close_request)
             self.build()
             self.win.present()
+            self.tray = SystemTray(
+                on_activate=self.restore_from_tray, on_toggle=self.toggle_window,
+                on_quit=self.quit_app, on_unavailable=self.on_tray_unavailable)
+            self.tray.start()
             GLib.timeout_add_seconds(1, self.tick)
             try:    # GLib >= 2.80 moved it to GLibUnix; the old name is deprecated
                 gi.require_version("GLibUnix", "2.0")
                 from gi.repository import GLibUnix
-                GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+                add_signal = GLibUnix.signal_add
             except (ImportError, ValueError, AttributeError):
-                GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+                add_signal = GLib.unix_signal_add
+            add_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.on_usr1)
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                add_signal(GLib.PRIORITY_DEFAULT, sig, lambda *_: (self.quit_app(), False)[1])
             self.transcriber = Transcriber(self.store, on_done=lambda did: GLib.idle_add(
                 lambda: self.refresh_lists() and False))
             self.transcriber.start()
@@ -5423,6 +5901,13 @@ def gui():
             bucket.connect("notify::selected", lambda *_: self.stats_bucket.set_selected(bucket.get_selected()))
             line(T("L_SCN_SET_BUCKET"), bucket)
 
+            # System tray
+            section(T("L_SCN_SET_TRAY"))
+            close_tray = Gtk.CheckButton(label=T("L_SCN_SET_TRAY_CLOSE"), active=close_to_tray_conf(self.settings))
+            close_tray.connect("toggled", lambda w: self.save(close_to_tray=w.get_active()))
+            line("", close_tray)
+            hint(T("L_SCN_SET_TRAY_HINT"))
+
             # Recordings
             section(T("L_SCN_SET_REC"))
             keep_box = Gtk.Box(spacing=8)
@@ -5847,6 +6332,8 @@ def gui():
 
         def restart(self):
             """Starts the app again (language, region): the scan ends first."""
+            if self.tray:
+                self.tray.close()
             for sc in self.scanners:
                 sc.stop()
             for sc in self.scanners:
@@ -5916,6 +6403,8 @@ def gui():
                 cr.show_text("%.3f" % (f / 1e6))
 
         def do_shutdown(self):
+            if self.tray:
+                self.tray.close()
             self.stop_clip()
             if self.transcriber:
                 self.transcriber.stopped = True
