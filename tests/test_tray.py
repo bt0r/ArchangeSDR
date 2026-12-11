@@ -1,4 +1,6 @@
-"""System tray: setting persistence, StatusNotifierItem + DBusMenu protocol, and window close/restore/quit."""
+"""System tray: setting persistence, StatusNotifierItem + DBusMenu, XEmbed fallback, and window lifecycle."""
+import atexit
+import ctypes
 import os
 import shutil
 import subprocess
@@ -51,7 +53,14 @@ def _dbus_call(bus, Gio, GLib, dest, path, iface, method, params, reply_type=Non
     return val
 
 
-def _xvfb():
+_SHARED_XVFB = None
+
+
+def _ensure_xvfb():
+    """Start a single shared Xvfb for the test process (GTK 4 caches Gdk.Display.get_default() per process)."""
+    global _SHARED_XVFB
+    if _SHARED_XVFB is not None:
+        return _SHARED_XVFB[0]
     for n in range(90, 100):
         display = ":%d" % n
         if os.path.exists("/tmp/.X%d-lock" % n):
@@ -60,9 +69,13 @@ def _xvfb():
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             if os.path.exists("/tmp/.X%d-lock" % n):
-                return display, p
+                break
             time.sleep(0.1)
-        return display, p
+        _SHARED_XVFB = (display, p)
+        os.environ.setdefault("GSK_RENDERER", "cairo")
+        os.environ.setdefault("GDK_DEBUG", "no-portals")
+        atexit.register(lambda proc=p: (proc.terminate(), proc.wait(timeout=5)))
+        return display
     raise unittest.SkipTest("no free display for Xvfb")
 
 
@@ -183,7 +196,7 @@ class SystemTrayDBus(unittest.TestCase):
             on_activate=lambda: events.append("activate"),
             on_toggle=lambda: events.append("toggle"),
             on_quit=lambda: events.append("quit"),
-            bus=self.bus)
+            bus=self.bus, enable_xembed=False)
         self.addCleanup(tray.close)
         self.assertTrue(tray.start())
         _pump(self.GLib, timeout=0.15)
@@ -193,7 +206,7 @@ class SystemTrayDBus(unittest.TestCase):
         old = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
         os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/archangesdr-test-dbus"
         try:
-            tray = self.a.SystemTray(lambda: None, lambda: None, lambda: None)
+            tray = self.a.SystemTray(lambda: None, lambda: None, lambda: None, enable_xembed=False)
             self.addCleanup(tray.close)
             self.assertFalse(tray.start())
             self.assertFalse(tray.active)
@@ -212,7 +225,7 @@ class SystemTrayDBus(unittest.TestCase):
             on_toggle=lambda: events.append("toggle"),
             on_quit=lambda: events.append("quit"),
             on_unavailable=lambda: events.append("unavailable"),
-            bus=self.bus)
+            bus=self.bus, enable_xembed=False)
         self.addCleanup(tray.close)
         self.assertTrue(tray.start())
         # Watcher exists, item registers, but no host yet -> inactive
@@ -292,7 +305,7 @@ class SystemTrayDBus(unittest.TestCase):
             on_activate=lambda: None,
             on_toggle=lambda: None,
             on_quit=on_quit,
-            bus=self.bus)
+            bus=self.bus, enable_xembed=False)
         self.addCleanup(tray.close)
         self.assertTrue(tray.start())
         self.assertTrue(_pump(GLib, lambda: tray.active))
@@ -333,7 +346,7 @@ class TrayWindowLifecycle(unittest.TestCase):
             gi.require_version("Gtk", "4.0")
         except (ImportError, ValueError) as e:
             raise unittest.SkipTest("GTK 4 not available: %s" % e)
-        display, cls._xvfb_proc = _xvfb()
+        display = _ensure_xvfb()
         os.environ["DISPLAY"] = display
         cls.a = app_gui()
         cls.app = cls.a.gui()
@@ -342,9 +355,7 @@ class TrayWindowLifecycle(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        if hasattr(cls, "_xvfb_proc") and cls._xvfb_proc:
-            cls._xvfb_proc.terminate()
-            cls._xvfb_proc.wait(timeout=5)
+        pass
 
     def setUp(self):
         self.app.settings = self.a.load_settings()
@@ -431,6 +442,276 @@ class TrayWindowLifecycle(unittest.TestCase):
         self.assertFalse(self.a.close_to_tray_conf(self.a.load_settings()))
         cb.set_active(True)
         self.assertTrue(self.a.close_to_tray_conf(self.a.load_settings()))
+
+    def test_settings_inactive_tray_hint_visibility(self):
+        self.app.tray = FakeTray(active=False)
+        page = self.app.build_settings()
+        want_hint = self.a.T("L_SCN_SET_TRAY_NONE")
+
+        def walk(w):
+            yield w
+            c = w.get_first_child()
+            while c is not None:
+                yield from walk(c)
+                c = c.get_next_sibling()
+
+        labels = [w for w in walk(page) if isinstance(w, self.Gtk.Label) and w.get_text() == want_hint]
+        self.assertEqual(len(labels), 1)
+        self.assertTrue(labels[0].get_visible())
+
+        self.app.tray.active = True
+        self.app.update_tray_hint()
+        self.assertFalse(labels[0].get_visible())
+
+        self.app.tray.active = False
+        self.app.update_tray_hint()
+        self.assertTrue(labels[0].get_visible())
+
+
+class _MockXEmbedManager:
+    """Minimal X11 _NET_SYSTEM_TRAY_S<screen> selection owner for XEmbed integration tests."""
+
+    def __init__(self, a, display):
+        self.a = a
+        self.x11 = a._load_x11()
+        self.x11.XSetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        self.x11.XSetSelectionOwner.restype = ctypes.c_int
+        self.x11.XCreateSimpleWindow.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
+        self.x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        self.dpy = self.x11.XOpenDisplay(display.encode("utf-8"))
+        self.screen = self.x11.XDefaultScreen(self.dpy)
+        self.root = self.x11.XRootWindow(self.dpy, self.screen)
+        self.tray_atom = self.x11.XInternAtom(self.dpy, ("_NET_SYSTEM_TRAY_S%d" % self.screen).encode("ascii"), 0)
+        self.opcode_atom = self.x11.XInternAtom(self.dpy, b"_NET_SYSTEM_TRAY_OPCODE", 0)
+        self.manager_atom = self.x11.XInternAtom(self.dpy, b"MANAGER", 0)
+        self.win = self.x11.XCreateSimpleWindow(self.dpy, self.root, 0, 0, 32, 32, 0, 0, 0)
+        self.x11.XSetSelectionOwner(self.dpy, self.tray_atom, self.win, 0)
+        self.x11.XFlush(self.dpy)
+        self.docked = []
+
+    def announce_manager(self):
+        ev = self.a._XEvent()
+        ev.xclient.type = 33
+        ev.xclient.window = self.root
+        ev.xclient.message_type = self.manager_atom
+        ev.xclient.format = 32
+        ev.xclient.data.l[0] = 0
+        ev.xclient.data.l[1] = self.tray_atom
+        ev.xclient.data.l[2] = self.win
+        self.x11.XSendEvent(self.dpy, self.root, 0, 1 << 17, ctypes.byref(ev))
+        self.x11.XFlush(self.dpy)
+
+    def pump(self):
+        ev = self.a._XEvent()
+        while self.dpy and self.x11.XPending(self.dpy) > 0:
+            self.x11.XNextEvent(self.dpy, ctypes.byref(ev))
+            if ev.type == 33 and ev.xclient.message_type == self.opcode_atom and ev.xclient.data.l[1] == 0:
+                self.docked.append(int(ev.xclient.data.l[2]))
+
+    def send_click(self, target_win, button, x_root=40, y_root=40):
+        ev = self.a._XEvent()
+        ev.xbutton.type = 4
+        ev.xbutton.window = target_win
+        ev.xbutton.root = self.root
+        ev.xbutton.button = button
+        ev.xbutton.x = 12
+        ev.xbutton.y = 12
+        ev.xbutton.x_root = x_root
+        ev.xbutton.y_root = y_root
+        ev.xbutton.same_screen = 1
+        self.x11.XSendEvent(self.dpy, target_win, 0, 1 << 2, ctypes.byref(ev))
+        self.x11.XFlush(self.dpy)
+
+    def destroy_manager(self):
+        if self.dpy and self.win:
+            self.x11.XDestroyWindow(self.dpy, self.win)
+            self.x11.XSync(self.dpy, 0)
+            self.win = 0
+
+    def close(self):
+        self.destroy_manager()
+        if self.dpy:
+            self.x11.XCloseDisplay(self.dpy)
+            self.dpy = None
+
+
+class SystemTrayXEmbedAndFallback(unittest.TestCase):
+    """Native X11 XEmbed tray docking, menu, manager disappearance, and SNI/XEmbed fallback selection."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("Xvfb"):
+            raise unittest.SkipTest("Xvfb not installed")
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+        except (ImportError, ValueError) as e:
+            raise unittest.SkipTest("GTK 4 / GLib not available: %s" % e)
+        cls.display = _ensure_xvfb()
+        os.environ["DISPLAY"] = cls.display
+        os.environ.setdefault("GDK_DEBUG", "no-portals")
+        from gi.repository import Gio, GLib, Gtk
+        cls.Gio, cls.GLib, cls.Gtk = Gio, GLib, Gtk
+        cls.a = app()
+        if cls.a._load_x11() is None:
+            raise unittest.SkipTest("libX11.so.6 not available")
+
+    @classmethod
+    def tearDownClass(cls):
+        pass
+
+    def _new_test_bus(self):
+        test_bus = self.Gio.TestDBus.new(self.Gio.TestDBusFlags.NONE)
+        test_bus.up()
+        self.addCleanup(test_bus.down)
+        bus = self.Gio.DBusConnection.new_for_address_sync(
+            test_bus.get_bus_address(),
+            self.Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | self.Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        self.addCleanup(bus.close_sync, None)
+        return bus
+
+    def _start_mock_watcher(self, bus, host_registered=True):
+        Gio, GLib = self.Gio, self.GLib
+        state = {"host": host_registered, "items": []}
+        info = Gio.DBusNodeInfo.new_for_xml(WATCHER_XML).interfaces[0]
+
+        def on_call(_conn, _sender, _path, _iface, method, params, inv):
+            if method == "RegisterStatusNotifierItem":
+                state["items"].append(params.unpack()[0])
+            inv.return_value(None)
+
+        def on_get(_conn, _sender, _path, _iface, prop):
+            if prop == "IsStatusNotifierHostRegistered":
+                return GLib.Variant("b", state["host"])
+            return None
+
+        reg = bus.register_object(self.a.SNI_WATCHER_PATH, info, on_call, on_get, None)
+        self.addCleanup(bus.unregister_object, reg)
+        owned = [False]
+        own_id = Gio.bus_own_name_on_connection(
+            bus, self.a.SNI_WATCHER, Gio.BusNameOwnerFlags.NONE,
+            lambda *_: owned.__setitem__(0, True), None)
+        self.addCleanup(Gio.bus_unown_name, own_id)
+        self.assertTrue(_pump(GLib, lambda: owned[0]))
+        return state
+
+    def test_xembed_dock_click_menu_and_manager_vanish(self):
+        GLib, Gtk = self.GLib, self.Gtk
+        mgr = _MockXEmbedManager(self.a, self.display)
+        self.addCleanup(mgr.close)
+        events = []
+        tray = self.a.XEmbedTray(
+            on_toggle=lambda: events.append("toggle"),
+            on_quit=lambda: events.append("quit"),
+            on_status_change=lambda: events.append("status:%s" % tray.active),
+            display=self.display)
+        self.addCleanup(tray.stop)
+        self.assertTrue(tray.start())
+        tray.set_enabled(True)
+        self.assertTrue(tray.active)
+        self.assertTrue(_pump(GLib, lambda: (mgr.pump(), bool(mgr.docked))[1]))
+        client_win = mgr.docked[0]
+        self.assertEqual(client_win, tray._win)
+
+        # Left-click toggles window
+        mgr.send_click(client_win, 1)
+        self.assertTrue(_pump(GLib, lambda: "toggle" in events))
+
+        # Right-click opens popup menu even when main window is hidden
+        tray.set_window_visible(False)
+        mgr.send_click(client_win, 3)
+        self.assertTrue(_pump(GLib, lambda: tray._menu_win is not None))
+
+        def walk(w):
+            yield w
+            c = w.get_first_child()
+            while c is not None:
+                yield from walk(c)
+                c = c.get_next_sibling()
+
+        buttons = [w for w in walk(tray._menu_win) if isinstance(w, Gtk.Button)]
+        self.assertEqual([b.get_label() for b in buttons],
+                         [self.a.T("L_SCN_TRAY_SHOW"), self.a.T("L_SCN_TRAY_QUIT")])
+        buttons[0].emit("clicked")
+        self.assertIsNone(tray._menu_win)
+        self.assertEqual(events.count("toggle"), 2)
+
+        # Open menu again and activate Quit (scheduled via GLib.idle_add)
+        mgr.send_click(client_win, 3)
+        self.assertTrue(_pump(GLib, lambda: tray._menu_win is not None))
+        buttons = [w for w in walk(tray._menu_win) if isinstance(w, Gtk.Button)]
+        buttons[1].emit("clicked")
+        self.assertIsNone(tray._menu_win)
+        self.assertTrue(_pump(GLib, lambda: "quit" in events))
+        self.assertEqual(events.count("quit"), 1)
+
+        # Manager disappears -> tray becomes inactive and triggers status change
+        mgr.destroy_manager()
+        self.assertTrue(_pump(GLib, lambda: not tray.active))
+        tray.stop()
+        self.assertIsNone(tray._dpy)
+
+    def test_xembed_dynamic_manager_appearance(self):
+        GLib = self.GLib
+        tray = self.a.XEmbedTray(
+            on_toggle=lambda: None, on_quit=lambda: None, display=self.display)
+        self.addCleanup(tray.stop)
+        self.assertTrue(tray.start())
+        tray.set_enabled(True)
+        self.assertFalse(tray.active)
+
+        mgr = _MockXEmbedManager(self.a, self.display)
+        self.addCleanup(mgr.close)
+        mgr.announce_manager()
+        self.assertTrue(_pump(GLib, lambda: tray.active))
+        self.assertTrue(_pump(GLib, lambda: (mgr.pump(), bool(mgr.docked))[1]))
+
+    def test_backend_selection_sni_vs_xembed_vs_none(self):
+        GLib = self.GLib
+        bus = self._new_test_bus()
+
+        # Case 1: Neither SNI watcher nor XEmbed manager -> inactive
+        tray1 = self.a.SystemTray(
+            lambda: None, lambda: None, lambda: None,
+            bus=bus, display=self.display, enable_xembed=True)
+        self.addCleanup(tray1.stop)
+        self.assertTrue(tray1.start())
+        _pump(GLib, timeout=0.15)
+        self.assertFalse(tray1.active)
+        self.assertIsNone(tray1.backend)
+        tray1.stop()
+
+        # Case 2: No SNI watcher, XEmbed manager present -> falls back to XEmbed; manager vanish triggers on_unavailable
+        mgr = _MockXEmbedManager(self.a, self.display)
+        self.addCleanup(mgr.close)
+        unavailable = []
+        tray2 = self.a.SystemTray(
+            lambda: None, lambda: None, lambda: None,
+            on_unavailable=lambda: unavailable.append(True),
+            bus=bus, display=self.display, enable_xembed=True)
+        self.addCleanup(tray2.stop)
+        self.assertTrue(tray2.start())
+        self.assertTrue(_pump(GLib, lambda: tray2.active and tray2.backend == "xembed"))
+        mgr.destroy_manager()
+        self.assertTrue(_pump(GLib, lambda: not tray2.active))
+        self.assertEqual(unavailable, [True])
+        tray2.stop()
+
+        # Case 3: Both SNI watcher+host and XEmbed manager present -> prefers SNI without duplicating XEmbed
+        mgr2 = _MockXEmbedManager(self.a, self.display)
+        self.addCleanup(mgr2.close)
+        self._start_mock_watcher(bus, host_registered=True)
+        tray3 = self.a.SystemTray(
+            lambda: None, lambda: None, lambda: None,
+            bus=bus, display=self.display, enable_xembed=True)
+        self.addCleanup(tray3.stop)
+        self.assertTrue(tray3.start())
+        self.assertTrue(_pump(GLib, lambda: tray3.active and tray3.backend == "sni"))
+        self.assertFalse(tray3._xembed.active)
+        tray3.stop()
 
 
 if __name__ == "__main__":

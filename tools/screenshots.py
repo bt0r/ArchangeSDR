@@ -262,6 +262,9 @@ def render(theme, outdir):
                                                        kind="auto"))    # one the app added by itself
             app.show_banner(a.T("L_SCN_NOTIFY_TITLE", a.fmt_mhz(124.625e6)),
                             "Civil aviation (121.5 emergency) · AM · +27 dB · RTL-SDR Blog V4")
+            if app.tray:
+                app.tray.active = True
+            app.update_tray_hint()
             app.refresh_lists()
 
         def tab(i):
