@@ -6,9 +6,10 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unittest
 
-from tests.support import ROOT, app
+from tests.support import ROOT, app, app_gui
 
 LANGS = ("en", "fr", "de", "es")
 
@@ -79,6 +80,81 @@ class Icons(unittest.TestCase):
             self.assertIn("<svg", open(path, encoding="utf-8").read())
         self.assertIn("icons", open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read().split("cp -r")[1]
                       .splitlines()[0])
+
+
+class Version(unittest.TestCase):
+    """The version and the build hash are shown once (the window title, the bottom of the settings page),
+    from a single source: the build's version manifest (version/ next to the program, written by
+    install.sh), else the commit the program file came from."""
+
+    def test_version_string_format(self):
+        """'v<version> (build <hash>)': the version number, the 6-character short hash of the build."""
+        a = app()
+        m = re.fullmatch(r"v(\S+) \(build ([0-9a-f]{1,6}|unknown)\)", a.version_string())
+        self.assertIsNotNone(m, "version_string(): %r" % a.version_string())
+        self.assertTrue(m.group(1), "empty version number")
+
+    def test_build_hash_from_the_manifest(self):
+        """With the manifest the install writes (line 1: the version, line 2: the commit), the string is
+        exactly 'v<version> (build <6 characters>)'."""
+        a = app()
+        want = "v1.2.3 (build a1b2c3)"
+        a.VERSION_FILE = os.path.join(a.TEST_HOME, "version")
+        try:
+            with open(a.VERSION_FILE, "w", encoding="utf-8") as f:
+                f.write("1.2.3\na1b2c3d4e5\n")
+            self.assertEqual(a.version_string(), want)
+            self.assertEqual(a.app_title(), "%s - %s" % (a.T("L_SCN_TITLE"), want))
+        finally:
+            os.remove(a.VERSION_FILE)
+
+    def test_one_source_no_copy(self):
+        """One format in the code ('(build %s)' once, in version_string); the language files hold no
+        version format; the title and the settings page both read the same functions."""
+        src = open(os.path.join(ROOT, "archangesdr"), encoding="utf-8").read()
+        self.assertEqual(src.count("(build %s)"), 1, "'(build %s)' must exist exactly once")
+        self.assertIn("title=app_title()", src)
+        for lang in ("en", "fr", "de", "es"):
+            text = open(os.path.join(ROOT, "lang", lang + ".sh"), encoding="utf-8").read()
+            self.assertNotIn("(build", text, "lang/%s.sh copies the version format" % lang)
+
+
+class VersionSettingsPage(unittest.TestCase):
+    """The settings page shows the build at its very bottom, the very same string as the window title."""
+
+    @unittest.skipUnless(shutil.which("Xvfb"), "Xvfb not installed (a display is needed for GTK)")
+    def test_settings_page_bottom_is_the_version(self):
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+        except (ImportError, ValueError) as e:
+            self.skipTest("GTK 4 not available: %s" % e)
+        display, xvfb = self._xvfb()          # gui() asks GTK for the default display: none, it hangs
+        self.addCleanup(xvfb.terminate)
+        os.environ["DISPLAY"] = display
+        a = app_gui()
+        app = a.gui()                         # the App instance: app_gui() made gui() return it, not run it
+        page = app.build_settings()           # the page in its scrolled window
+        viewport = page.get_child()           # the page itself, wrapped in a viewport to scroll
+        last = viewport.get_child().get_last_child()
+        self.assertIsNotNone(last)
+        self.assertEqual(last.get_label(), a.app_title())
+
+    @staticmethod
+    def _xvfb():
+        """A display of its own (Xvfb): the tests never touch the user's desktop."""
+        for n in range(90, 100):
+            display = ":%d" % n
+            if os.path.exists("/tmp/.X%d-lock" % n):
+                continue
+            p = subprocess.Popen(["Xvfb", display, "-screen", "0", "640x480x24"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(50):               # up to 5 s for the display to come up
+                if os.path.exists("/tmp/.X%d-lock" % n):
+                    return display, p
+                time.sleep(0.1)
+            return display, p
+        raise unittest.SkipTest("no free display for Xvfb")
 
 
 class Ranges(unittest.TestCase):
