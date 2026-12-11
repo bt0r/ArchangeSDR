@@ -138,7 +138,7 @@ class VersionSettingsPage(unittest.TestCase):
         viewport = page.get_child()           # the page itself, wrapped in a viewport to scroll
         last = viewport.get_child().get_last_child()
         self.assertIsNotNone(last)
-        self.assertEqual(last.get_label(), a.app_title())
+        self.assertEqual(last.get_name(), a.app_title())
 
     @staticmethod
     def _xvfb():
