@@ -3625,6 +3625,8 @@ class XEmbedTray:
         self._width = 24
         self._height = 24
         self._io_watch = 0
+        self._drain_idle = 0
+        self._pumping = False
         self._GLib = None
         self._menu_win = None
         self._err_flag = False
@@ -3646,6 +3648,16 @@ class XEmbedTray:
             return res
         finally:
             self._x11.XSetErrorHandler(prev)
+            if (not self._pumping and not self._drain_idle and self._GLib
+                    and self._dpy and self._x11.XPending(self._dpy) > 0):
+                GLib = self._GLib
+
+                def _drain():
+                    self._drain_idle = 0
+                    self.pump_events()
+                    return GLib.SOURCE_REMOVE
+
+                self._drain_idle = GLib.idle_add(_drain)
 
     def start(self):
         """Open a dedicated X11 connection and watch for _NET_SYSTEM_TRAY_S<screen>."""
@@ -3680,7 +3692,8 @@ class XEmbedTray:
         self._popup_type_atom = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_POPUP_MENU", 0)
         self._guarded(lambda: x11.XSelectInput(dpy, self._root, self._STRUCTURE_NOTIFY_MASK))
         fd = x11.XConnectionNumber(dpy)
-        self._io_watch = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IOCondition.IN, self._on_fd_ready)
+        cond = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
+        self._io_watch = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, cond, self._on_fd_ready)
         return True
 
     def set_enabled(self, enabled):
@@ -3957,56 +3970,76 @@ class XEmbedTray:
         self._menu_win = win
         win.present()
 
-    def _on_fd_ready(self, _fd, _cond):
+    def _on_fd_ready(self, _fd, cond):
+        GLib = self._GLib
+        if GLib is not None and (cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR)):
+            self._io_watch = 0
+            self._close_menu()
+            self._win = 0
+            self._gc = None
+            self._manager_win = 0
+            self._dpy = None
+            self._set_active(False)
+            return False
         self.pump_events()
         return True
 
     def pump_events(self):
-        if not self._dpy or not self._x11:
+        if not self._dpy or not self._x11 or self._pumping:
             return
         x11, dpy = self._x11, self._dpy
         ev = _XEvent()
-        while self._dpy and x11.XPending(dpy) > 0:
-            x11.XNextEvent(dpy, ctypes.byref(ev))
-            etype = ev.type
-            if etype == self._EXPOSE and ev.xexpose.window == self._win:
-                if ev.xexpose.count == 0:
-                    self._redraw()
-            elif etype == self._CONFIGURE_NOTIFY and ev.xconfigure.window == self._win:
-                nw, nh = ev.xconfigure.width, ev.xconfigure.height
-                if nw > 0 and nh > 0 and (nw != self._width or nh != self._height):
-                    self._width, self._height = nw, nh
-                    self._redraw()
-            elif etype == self._BUTTON_PRESS and ev.xbutton.window == self._win:
-                if ev.xbutton.button == 1:
-                    self._close_menu()
-                    self.on_toggle()
-                elif ev.xbutton.button == 3:
-                    xr, yr = ev.xbutton.x_root, ev.xbutton.y_root
-                    if self._GLib is not None:
-                        self._GLib.idle_add(lambda x=xr, y=yr: (self._open_menu(x, y), False)[1])
-                    else:
-                        self._open_menu(xr, yr)
-            elif etype == self._DESTROY_NOTIFY:
-                if ev.xdestroywindow.window in (self._manager_win, self._win):
-                    if ev.xdestroywindow.window == self._win:
-                        self._win = 0
-                    self._undock()
-            elif etype == self._REPARENT_NOTIFY and ev.xreparent.window == self._win:
-                if ev.xreparent.parent == self._root:
-                    owner = self._guarded(lambda: x11.XGetSelectionOwner(dpy, self._tray_atom))
-                    if not owner:
+        self._pumping = True
+        try:
+            while self._dpy and x11.XPending(dpy) > 0:
+                x11.XNextEvent(dpy, ctypes.byref(ev))
+                etype = ev.type
+                if etype == self._EXPOSE and ev.xexpose.window == self._win:
+                    if ev.xexpose.count == 0:
+                        self._redraw()
+                elif etype == self._CONFIGURE_NOTIFY and ev.xconfigure.window == self._win:
+                    nw, nh = ev.xconfigure.width, ev.xconfigure.height
+                    if nw > 0 and nh > 0 and (nw != self._width or nh != self._height):
+                        self._width, self._height = nw, nh
+                        self._redraw()
+                elif etype == self._BUTTON_PRESS and ev.xbutton.window == self._win:
+                    if ev.xbutton.button == 1:
+                        self._close_menu()
+                        self.on_toggle()
+                    elif ev.xbutton.button == 3:
+                        xr, yr = ev.xbutton.x_root, ev.xbutton.y_root
+                        if self._GLib is not None:
+                            self._GLib.idle_add(lambda x=xr, y=yr: (self._open_menu(x, y), False)[1])
+                        else:
+                            self._open_menu(xr, yr)
+                elif etype == self._DESTROY_NOTIFY:
+                    if ev.xdestroywindow.window in (self._manager_win, self._win):
+                        if ev.xdestroywindow.window == self._win:
+                            self._win = 0
                         self._undock()
-            elif etype == self._CLIENT_MESSAGE:
-                if ev.xclient.message_type == self._manager_atom and ev.xclient.data.l[1] == self._tray_atom:
-                    if self._enabled and not self._win:
-                        self._try_dock()
+                elif etype == self._REPARENT_NOTIFY and ev.xreparent.window == self._win:
+                    if ev.xreparent.parent == self._root:
+                        owner = self._guarded(lambda: x11.XGetSelectionOwner(dpy, self._tray_atom))
+                        if not owner:
+                            self._undock()
+                elif etype == self._CLIENT_MESSAGE:
+                    if ev.xclient.message_type == self._manager_atom and ev.xclient.data.l[1] == self._tray_atom:
+                        if self._enabled and not self._win:
+                            self._try_dock()
+        finally:
+            self._pumping = False
 
     def set_window_visible(self, visible):
         self.window_visible = bool(visible)
 
     def close(self):
         self._enabled = False
+        if self._drain_idle and self._GLib:
+            try:
+                self._GLib.source_remove(self._drain_idle)
+            except Exception:
+                pass
+            self._drain_idle = 0
         self._undock()
         if self._io_watch and self._GLib:
             try:

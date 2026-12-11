@@ -61,14 +61,14 @@ def _ensure_xvfb():
     global _SHARED_XVFB
     if _SHARED_XVFB is not None:
         return _SHARED_XVFB[0]
-    for n in range(90, 100):
+    for n in range(90, 200):
         display = ":%d" % n
         if os.path.exists("/tmp/.X%d-lock" % n):
             continue
         p = subprocess.Popen(["Xvfb", display, "-screen", "0", "640x480x24"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
-            if os.path.exists("/tmp/.X%d-lock" % n):
+            if os.path.exists("/tmp/.X%d-lock" % n) and os.path.exists("/tmp/.X11-unix/X%d" % n):
                 break
             time.sleep(0.1)
         _SHARED_XVFB = (display, p)
@@ -481,6 +481,8 @@ class _MockXEmbedManager:
             ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
         self.x11.XCreateSimpleWindow.restype = ctypes.c_ulong
         self.dpy = self.x11.XOpenDisplay(display.encode("utf-8"))
+        if not self.dpy:
+            raise RuntimeError("XOpenDisplay(%r) failed" % display)
         self.screen = self.x11.XDefaultScreen(self.dpy)
         self.root = self.x11.XRootWindow(self.dpy, self.screen)
         self.tray_atom = self.x11.XInternAtom(self.dpy, ("_NET_SYSTEM_TRAY_S%d" % self.screen).encode("ascii"), 0)
@@ -522,6 +524,16 @@ class _MockXEmbedManager:
         ev.xbutton.y_root = y_root
         ev.xbutton.same_screen = 1
         self.x11.XSendEvent(self.dpy, target_win, 0, 1 << 2, ctypes.byref(ev))
+        self.x11.XFlush(self.dpy)
+
+    def send_configure(self, target_win, width, height):
+        ev = self.a._XEvent()
+        ev.xconfigure.type = 22
+        ev.xconfigure.event = target_win
+        ev.xconfigure.window = target_win
+        ev.xconfigure.width = width
+        ev.xconfigure.height = height
+        self.x11.XSendEvent(self.dpy, target_win, 0, 1 << 17, ctypes.byref(ev))
         self.x11.XFlush(self.dpy)
 
     def destroy_manager(self):
@@ -668,6 +680,25 @@ class SystemTrayXEmbedAndFallback(unittest.TestCase):
         mgr.announce_manager()
         self.assertTrue(_pump(GLib, lambda: tray.active))
         self.assertTrue(_pump(GLib, lambda: (mgr.pump(), bool(mgr.docked))[1]))
+
+    def test_xembed_immediate_configure_notify_drained_after_xsync(self):
+        GLib = self.GLib
+        mgr = _MockXEmbedManager(self.a, self.display)
+        self.addCleanup(mgr.close)
+        tray = self.a.XEmbedTray(
+            on_toggle=lambda: None, on_quit=lambda: None, display=self.display)
+        self.addCleanup(tray.stop)
+        self.assertTrue(tray.start())
+        tray.set_enabled(True)
+        self.assertTrue(tray.active)
+        self.assertTrue(_pump(GLib, lambda: (mgr.pump(), bool(mgr.docked))[1]))
+        client_win = mgr.docked[0]
+
+        # Simulate i3bar sending ConfigureNotify resize while XSync pulls it into Xlib's userspace queue
+        mgr.send_configure(client_win, 18, 18)
+        time.sleep(0.05)
+        tray._guarded(lambda: None)
+        self.assertTrue(_pump(GLib, lambda: (tray._width, tray._height) == (18, 18)))
 
     def test_backend_selection_sni_vs_xembed_vs_none(self):
         GLib = self.GLib

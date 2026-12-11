@@ -101,14 +101,17 @@ and keeps its files in its own folders (see Files below).
   (`grid` rebound, `row` reset); `name_column`, a `SizeGroup`, keeps the first column aligned from one
   card to the next. Code that looks a widget up by row (`grid.get_child_at`, `children(grid)`) works in
   the current section's grid only; `engine_changed` relies on Transcription being the last section.
-- **System tray** (`SystemTray`, `close_to_tray_conf`, `tray_icon_pixmap`): StatusNotifierItem
-  (`org.kde.StatusNotifierItem` at `/StatusNotifierItem`) + DBusMenu (`com.canonical.dbusmenu` at
-  `/MenuBar`) over `Gio.DBus`, with zero extra dependencies (GTK 4 has no `Gtk.StatusIcon` and
-  `libappindicator3` conflicts with GTK 4). `active` is True only while `org.kde.StatusNotifierWatcher`
-  is present, our item is registered, and `IsStatusNotifierHostRegistered` is True; when inactive or when
-  `settings["close_to_tray"]` is False, closing the window exits normally. If the tray host disappears
-  while the window is hidden, `on_tray_unavailable` restores the window. `SIGINT` / `SIGTERM` and tray
-  **Quit** call `quit_app()`, bypassing close-to-tray interception.
+- **System tray** (`SystemTray`, `XEmbedTray`, `close_to_tray_conf`, `tray_icon_pixmap`): prefers
+  StatusNotifierItem (`org.kde.StatusNotifierItem` at `/StatusNotifierItem`) + DBusMenu
+  (`com.canonical.dbusmenu` at `/MenuBar`) over `Gio.DBus`, and falls back to native X11 XEmbed
+  (`_NET_SYSTEM_TRAY_S<screen>` via `ctypes` `libX11.so.6` on a dedicated `XOpenDisplay` connection, for
+  stock `i3bar` / `stalonetray` / `trayer`) when no SNI host is active — zero extra dependencies (GTK 4
+  has no `Gtk.StatusIcon` and `libappindicator3` conflicts with GTK 4). Only one backend is docked at a
+  time; `active` is True while either an SNI host is confirmed or XEmbed is docked. When neither tray
+  host is active (shown via `L_SCN_SET_TRAY_NONE` in Settings) or `settings["close_to_tray"]` is False,
+  closing the window exits normally. If the active tray host disappears while the window is hidden,
+  `on_tray_unavailable` restores the window. `SIGINT` / `SIGTERM` and tray **Quit** call `quit_app()`,
+  bypassing close-to-tray interception.
 - **Two steps.** Survey: 0.1 s hops 2.06 MHz apart (±1.08 MHz, 90 % of the 2.4 MS/s capture); the
   noise floor is local (`local_floor`, ~150 kHz blocks) so the filter roll-off does not hide the edges;
   narrow peaks above the threshold become candidates. Listen: on 1 MHz windows around the candidates.
