@@ -3,7 +3,7 @@
 
 The project's decisions and conventions live in AGENT.md, shared with the other coding agents:
 
-@AGENT.md
+@AGENTS.md
 
 ## For Claude Code
 
