@@ -2,6 +2,7 @@
 import atexit
 import ctypes
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -21,6 +22,22 @@ WATCHER_XML = """
   </interface>
 </node>
 """
+
+
+# Points of the logo on its 16-unit grid: inside (opaque) and outside (transparent: the triangular hole,
+# the notch between the two exhausts, the corners)
+LOGO_IN = ((8, 3.6), (4, 11.6), (12, 11.6), (8, 10.6), (6.5, 12.4), (9.5, 12.4))
+LOGO_OUT = ((8, 7.6), (8, 13.6), (1.5, 2), (14.5, 2), (8, 1.2), (3, 14.5))
+
+
+def _assert_logo(test, alpha, size, what):
+    for points, inside in ((LOGO_IN, True), (LOGO_OUT, False)):
+        for ux, uy in points:
+            x, y = int(ux * size / 16.0), int(uy * size / 16.0)
+            a = alpha(x, y)
+            test.assertTrue(a >= 128 if inside else a < 128,
+                            "%s: alpha %d at (%s, %s) of the 16-unit logo, %s expected"
+                            % (what, a, ux, uy, "opaque" if inside else "transparent"))
 
 
 def _pump(GLib, cond=None, timeout=2.0):
@@ -123,26 +140,41 @@ class TrayConfigAndPixmap(unittest.TestCase):
         for bg in ((30, 30, 30), (255, 255, 255), (239, 240, 241)):
             self.assertGreaterEqual(_wcag_contrast((217, 75, 122), bg), 3.0)
 
-    def test_tray_svg_no_neck_slit(self):
+    def test_tray_svg_is_the_logo(self):
+        """The SVG GTK and the tray hosts load is the delta-plane 'A' of the logo, drawn from LOGO."""
         try:
             import gi
             gi.require_version("GdkPixbuf", "2.0")
             from gi.repository import GdkPixbuf
         except (ImportError, ValueError) as e:
             self.skipTest("GdkPixbuf not available: %s" % e)
-        svg = os.path.join(self.a.APP_DIR, "icons", "archangesdr-tray-symbolic.svg")
-        for size in (32, 64):
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(svg, size, size)
-            self.assertTrue(pb.get_has_alpha())
-            pixels = pb.get_pixels()
-            stride = pb.get_rowstride()
-            nch = pb.get_n_channels()
-            cx = size // 2
-            y_start = int(size * 8.0 / 16.0)
-            y_end = int(size * 14.5 / 16.0)
-            alphas = [pixels[y * stride + cx * nch + 3] for y in range(y_start, y_end + 1)]
-            self.assertTrue(all(a > 0 for a in alphas),
-                            "transparent slit in %dx%d centerline alphas=%r" % (size, size, alphas))
+        for name in ("archangesdr.svg", "archangesdr-tray-symbolic.svg"):
+            svg = os.path.join(self.a.APP_DIR, "icons", name)
+            src = open(svg, encoding="utf-8").read()
+            self.assertIn('fill-rule="evenodd"', src, name)
+            for size in (16, 32, 64):
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_size(svg, size, size)
+                stride, nch, px = pb.get_rowstride(), pb.get_n_channels(), pb.get_pixels()
+                self.assertTrue(pb.get_has_alpha())
+                _assert_logo(self, lambda x, y: px[y * stride + x * nch + 3], size, "%s %d" % (name, size))
+
+    def test_tray_pixmap_is_the_logo(self):
+        """The ARGB32 fallback (SNI hosts without the theme path, XEmbed) has the same silhouette."""
+        for size in (16, 22, 24, 32):
+            _, _, data = self.a.tray_icon_pixmap(size)
+            _assert_logo(self, lambda x, y: data[(y * size + x) * 4], size, "pixmap %d" % size)
+
+    def test_logo_matches_the_svgs(self):
+        """LOGO (the program's outline for the pixmap) is the path of the shipped SVGs, never a copy that
+        drifts: the 16-unit symbolic one as is, the 128-unit app icon at 8 times its scale."""
+        def path(name):
+            src = open(os.path.join(self.a.APP_DIR, "icons", name), encoding="utf-8").read()
+            d = re.search(r' d="([^"]+)"', src).group(1)
+            return [[tuple(float(v) for v in pt.split()) for pt in re.findall(r"[ML]\s*([-\d.]+ [-\d.]+)", ring)]
+                    for ring in d.split("Z") if ring.strip()]
+        want = [[tuple(float(v) for v in pt) for pt in ring] for ring in self.a.LOGO]
+        self.assertEqual(path("archangesdr-tray-symbolic.svg"), want)
+        self.assertEqual(path("archangesdr.svg"), [[(x * 8, y * 8) for x, y in ring] for ring in want])
 
 
 class SystemTrayDBus(unittest.TestCase):

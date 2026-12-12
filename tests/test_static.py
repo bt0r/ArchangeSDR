@@ -137,8 +137,8 @@ class Version(unittest.TestCase):
 class VersionSettingsPage(unittest.TestCase):
     """The settings page shows the build at its very bottom, the very same string as the window title."""
 
-    @unittest.skipUnless(shutil.which("Xvfb"), "Xvfb not installed (a display is needed for GTK)")
-    def test_settings_page_bottom_is_the_version(self):
+    def _gui(self):
+        """(module, App instance) of the program's gui() on a display of its own."""
         try:
             import gi
             gi.require_version("Gtk", "4.0")
@@ -148,7 +148,21 @@ class VersionSettingsPage(unittest.TestCase):
         self.addCleanup(xvfb.terminate)
         os.environ["DISPLAY"] = display
         a = app_gui()
-        app = a.gui()                         # the App instance: app_gui() made gui() return it, not run it
+        return a, a.gui()                     # the App instance: app_gui() made gui() return it, not run it
+
+    @unittest.skipUnless(shutil.which("Xvfb"), "Xvfb not installed (a display is needed for GTK)")
+    def test_window_icon_is_the_logo(self):
+        """Every window of the app takes the logo (icons/archangesdr.svg, found through the app's icon
+        path): the window managers that show an icon (i3, alt-tab, the XEmbed tray's popup) show it."""
+        a, app = self._gui()
+        from gi.repository import Gdk, Gtk
+        self.assertEqual(Gtk.Window.get_default_icon_name(), "archangesdr")
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        self.assertTrue(theme.has_icon("archangesdr"), "archangesdr not found in %r" % theme.get_search_path())
+
+    @unittest.skipUnless(shutil.which("Xvfb"), "Xvfb not installed (a display is needed for GTK)")
+    def test_settings_page_bottom_is_the_version(self):
+        a, app = self._gui()
         page = app.build_settings()           # the page in its scrolled window
         viewport = page.get_child()           # the page itself, wrapped in a viewport to scroll
         last = viewport.get_child().get_last_child()
