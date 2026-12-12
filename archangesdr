@@ -3343,20 +3343,34 @@ DBUSMENU_XML = """
 """
 
 
+# The logo, a delta-plane 'A' (icons/archangesdr.svg, icons/archangesdr-tray-symbolic.svg): its outline and
+# its triangular hole on a 16-unit grid, filled even-odd like the SVGs (tests/test_tray.py keeps them equal)
+LOGO = (((8, 2), (14, 13), (10.625, 11.625), (9.375, 14), (8, 12.375), (6.625, 14), (5.375, 11.625), (2, 13)),
+        ((8, 5.375), (6.5, 9), (9.5, 9)))
+
+
+def logo_coverage(size, oversample=4):
+    """How much of each pixel the logo covers (0 - 1) at size x size: even-odd point-in-polygon on
+    oversample^2 points per pixel, averaged (antialiased edges)."""
+    n = size * oversample
+    c = (np.arange(n, dtype=np.float64) + 0.5) * 16.0 / n
+    x, y = np.meshgrid(c, c)
+    inside = np.zeros((n, n), dtype=bool)
+    for ring in LOGO:
+        for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+            if y0 == y1:
+                continue
+            crosses = (y0 > y) != (y1 > y)
+            inside ^= crosses & (x < x0 + (y - y0) * (x1 - x0) / (y1 - y0))
+    return inside.reshape(size, oversample, size, oversample).mean(axis=(1, 3))
+
+
 def tray_icon_pixmap(size=24, rgb=(217, 75, 122)):
-    """ARGB32 big-endian fallback icon (antenna + radio waves) for SNI hosts that ignore IconThemePath."""
-    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
-    cx = (size - 1) / 2.0
-    cy = size * 0.45
-    dx, dy = x - cx, y - cy
-    r = np.hypot(dx, dy)
-    ang = np.abs(np.arctan2(dy, np.abs(dx)))
-    mask = r <= size * 0.11                                          # central dot
-    mask |= (np.abs(dx) <= size * 0.055) & (y >= cy) & (y <= size * 0.90)   # mast
-    for rad in (size * 0.27, size * 0.42):                           # left and right waves
-        mask |= (np.abs(r - rad) <= size * 0.048) & (ang <= 0.82)
+    """ARGB32 big-endian fallback icon (the logo, antialiased in its alpha) for SNI hosts that ignore
+    IconThemePath and for the XEmbed tray."""
     px = np.zeros((size, size, 4), dtype=np.uint8)
-    px[mask] = (255, rgb[0], rgb[1], rgb[2])
+    px[..., 0] = np.round(logo_coverage(size) * 255).astype(np.uint8)
+    px[px[..., 0] > 0, 1:] = rgb
     return size, size, px.tobytes()
 
 
@@ -3848,7 +3862,7 @@ class XEmbedTray:
             canvas[:, :, 1] = 0x22
             canvas[:, :, 2] = 0x22
         ox, oy = (w - size) // 2, (h - size) // 2
-        opaque = src[:, :, 0] > 0
+        opaque = src[:, :, 0] >= 128            # X11 draws no partial alpha: the pixels mostly covered
         sub = canvas[oy:oy + size, ox:ox + size]
         if sys.byteorder == "little":
             # ZPixmap 32-bit BGRA in memory -> 0xAARRGGBB
@@ -4430,9 +4444,10 @@ def gui():
     # colour, from other apps' hicolor icons). GTK's own then.
     settings = Gtk.Settings.get_default()
     icon_theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
-    # the app's own symbolic icons (bug, journal, chart, settings): Adwaita has none of them, or not in every
-    # version (no gear in Adwaita 48, Debian 13)
+    # the app's own icons (the logo; bug, journal, chart, settings, symbolic): Adwaita has none of them,
+    # or not in every version (no gear in Adwaita 48, Debian 13)
     icon_theme.add_search_path(os.path.join(APP_DIR, "icons"))
+    Gtk.Window.set_default_icon_name("archangesdr")   # the logo, for every window (icons/archangesdr.svg)
     icons = settings.get_property("gtk-icon-theme-name") or ""
     search = icon_theme.get_search_path() or []
     if icons and not any(os.path.isfile(os.path.join(d, icons, "index.theme")) for d in search):
