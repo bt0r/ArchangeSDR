@@ -38,6 +38,12 @@ and keeps its files in its own folders (see Files below).
   for it, shipped next to the program (`install.sh` copies `icons/`, `gui()` adds it to the icon theme's
   search path): Adwaita has no bug, journal nor chart, and its gear is missing from Adwaita 48 (Debian
   13). Filled shapes only (GTK recolours a symbolic icon's fills, a stroke would come out filled).
+- **The logo** (the delta-plane 'A', `03-delta-pure`): `icons/archangesdr.svg` (rose `#D94B7A`, every
+  window's icon through `Gtk.Window.set_default_icon_name`), the tray's `archangesdr-tray-symbolic.svg`
+  (recoloured by the panel, light or dark), and `LOGO` in the program, the same outline on a 16-unit grid
+  that `tray_icon_pixmap` rasterises (antialiased, even-odd) for the SNI hosts without the icon path and
+  for XEmbed. Change the three together: `tests/test_tray.py` compares them. The rose reads on light and
+  dark panels alike (contrast >= 3:1), so no white or black variant ships.
 - **The sample rate belongs to the receiver** (`sdr.rate`, `Capture.rate`), never `FS` in the
   processing: `Grid` turns the detection's widths in Hz (`SMOOTH_HZ`, `FLOOR_HZ`, `PEAK_SEP_HZ`,
   `DC_HZ`) into bins of ~1.17 kHz at any rate (2048 bins at 2.4 MS/s, the values the detection was tuned
