@@ -314,7 +314,7 @@ The dongle is not always plugged in; the tests need none.
   carrier, wide signal, burst, noise, two speakers, FM stations; other sample rates; the detector's
   memory), `test_scanner.py` (the sweep plan and whole scans on fake receivers, recording included),
   `test_soapy.py` (a fake SoapySDR module), `test_install.py` (install.sh in a throwaway HOME from a throwaway repository: the build's version shown by the installed copy, from any folder), `test_recordings.py` (retention, squelch, the alert's
-  chime). `tests/support.py` has the speech generator (glottal pulses, formants, syllables: invented,
+  chime), `test_transcription.py` (a fake whisper-cli: one run at a time, none left after quit or a kill). `tests/support.py` has the speech generator (glottal pulses, formants, syllables: invented,
   no real recording), the emitters, `Scene` and `FakeSdr`.
 - The detector's numbers (score, SNR, frequency) are compared with `tests/baseline.json` within a margin.
   After a deliberate change of the processing: `python3 -m tests.test_detector --update-baseline`, then
