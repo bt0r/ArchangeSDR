@@ -2200,14 +2200,25 @@ def clean_transcript(text):
     return text
 
 
-def _die_with_parent():
+try:        # resolved here: dlopen after fork, in a threaded app, can deadlock the child
+    _PRCTL = ctypes.CDLL(None, use_errno=True).prctl
+except (OSError, AttributeError):
+    _PRCTL = None
+
+
+def _die_with_parent(parent):
     """In the child, before exec: lowest priority (the scan and its USB reads come first), and a SIGTERM when
-    the app dies, even killed outright (Linux; the thread that started it waits for it, so it is the app)."""
+    the app (pid parent) dies, even killed outright (Linux; the thread that started it waits for it, so it is
+    the app). If the app died before prctl, the child ends now."""
     os.nice(19)
-    try:
-        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):
-        pass
+    if _PRCTL is not None:
+        _PRCTL(1, signal.SIGTERM)     # PR_SET_PDEATHSIG
+    if os.getppid() != parent:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+class WhisperStopped(RuntimeError):
+    """whisper-cli was stopped (the app quits or restarts): not the recording's fault."""
 
 
 class WhisperRunner:
@@ -2221,13 +2232,14 @@ class WhisperRunner:
         self.stopped = False
 
     def run(self, cmd, timeout):
-        """(returncode, stderr) of cmd; RuntimeError once stopped."""
+        """(returncode, stderr) of cmd; WhisperStopped once stopped, or when stop() killed it."""
         with self.turn:
             with self.guard:
                 if self.stopped:
-                    raise RuntimeError(T("L_SCN_TR_ERR_WHISPER", -signal.SIGTERM, ""))
+                    raise WhisperStopped(T("L_SCN_TR_ERR_WHISPER", -signal.SIGTERM, ""))
+                parent = os.getpid()
                 p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                     preexec_fn=_die_with_parent)
+                                     preexec_fn=lambda: _die_with_parent(parent))
                 self.procs.add(p)
             try:
                 _, err = p.communicate(timeout=timeout)
@@ -2238,6 +2250,9 @@ class WhisperRunner:
             finally:
                 with self.guard:
                     self.procs.discard(p)
+                    stopped = self.stopped
+            if stopped:
+                raise WhisperStopped(T("L_SCN_TR_ERR_WHISPER", p.returncode, ""))
             return p.returncode, err
 
     def stop(self):
@@ -2257,6 +2272,15 @@ class WhisperRunner:
 
 
 WHISPER = WhisperRunner()
+
+
+def stop_transcribing(transcriber):
+    """Before the app quits or restarts: the queue stops and the whisper-cli at work (the queue's or the
+    Settings test's) is killed. The job it held stays running, queued again at the next start."""
+    if transcriber:
+        transcriber.stopped = True
+        transcriber.wake.set()
+    WHISPER.stop()
 
 
 def _transcribe_whisper(path, lang, conf):
@@ -2370,6 +2394,8 @@ class Transcriber(threading.Thread):
                     text, found, engine = transcribe(path, lang)
                     text = clean_transcript(text)
                     self.store.save_transcript(did, "done" if text else "empty", text or None, found, engine)
+            except WhisperStopped:
+                break       # the app quits: the job stays running, queued again at the next start
             except (RuntimeError, OSError, ValueError, wave.Error, subprocess.SubprocessError) as e:
                 self.store.save_transcript(did, "error", error=str(e))
             if self.on_done:
@@ -7183,7 +7209,7 @@ def gui():
             if self.state is not None and not self.running():
                 self.store.end_scan(self.state.scan_id, self.state.passes, self.state.done)
             self.stop_clip()
-            WHISPER.stop()
+            stop_transcribing(self.transcriber)
             NTFY_QUEUE.flush()
             NTFY_QUEUE.wait()
             # the name it was started with (sdrscanner, the former name, stays sdrscanner)
@@ -7249,10 +7275,7 @@ def gui():
             if self.tray:
                 self.tray.close()
             self.stop_clip()
-            if self.transcriber:
-                self.transcriber.stopped = True
-                self.transcriber.wake.set()
-            WHISPER.stop()      # the queue's or the Settings test's: a daemon thread's child outlives the app
+            stop_transcribing(self.transcriber)     # a daemon thread's child outlives the app
             if self.running():
                 for sc in self.scanners:
                     sc.stop()

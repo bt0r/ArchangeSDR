@@ -57,7 +57,9 @@ def wait_until(test, timeout=5.0):
     return test()
 
 
-class Whisper(unittest.TestCase):
+class FakeWhisper:
+    """A fake whisper-cli in a temporary folder, its settings, the pids it ran."""
+
     def setUp(self):
         self.a = app()
         self.tmp = tempfile.mkdtemp()
@@ -102,6 +104,7 @@ class Whisper(unittest.TestCase):
         th.start()
         return th, result
 
+class Whisper(FakeWhisper, unittest.TestCase):
     def test_transcribes(self):
         self.assertEqual(self.a.transcribe(self.audio, None, self.conf), ("roger", "en", "whisper-cli · ggml-test.bin"))
 
@@ -166,16 +169,100 @@ class Whisper(unittest.TestCase):
             if parent.poll() is None:
                 parent.kill()
 
-    def test_shutdown_and_restart_stop_whisper(self):
-        """The window's shutdown (window closed, SIGINT, SIGTERM: all end in do_shutdown) and the restart
-        (os.execv) stop whisper-cli first."""
-        src = open(os.environ.get("ARCHANGESDR_PROGRAM") or os.path.join(ROOT, "archangesdr"), encoding="utf-8").read()
-        for method in ("        def do_shutdown(self):", "        def restart(self):"):
-            body = src.split(method, 1)[1].split("\n        def ", 1)[0]
-            self.assertIn("WHISPER.stop()", body, method)
-        self.assertLess(src.index("WHISPER.stop()", src.index("        def restart(self):")),
-                        src.index("os.execv(", src.index("        def restart(self):")))
+    def test_preexec_loads_no_library(self):
+        """After fork, in a threaded app, the child must not dlopen (it can deadlock on the loader's lock and
+        hang stop()): prctl is resolved once, at import."""
+        real = self.a.ctypes.CDLL
 
+        def refuse(*args, **kwargs):
+            raise AssertionError("ctypes.CDLL called after fork")
+        self.a.ctypes.CDLL = refuse
+        try:
+            self.assertEqual(self.a.transcribe(self.audio, None, self.conf)[0], "roger")
+        finally:
+            self.a.ctypes.CDLL = real
+
+    def test_child_of_a_dead_parent_stops(self):
+        """The app died between fork and prctl: the child sees another parent and ends before exec."""
+        gone = subprocess.Popen(["sleep", "30"], preexec_fn=lambda: self.a._die_with_parent(1))
+        try:
+            self.assertEqual(gone.wait(5), -signal.SIGTERM)
+        finally:
+            if gone.poll() is None:
+                gone.kill()
+        parent = os.getpid()
+        kept = subprocess.Popen(["sleep", "30"], preexec_fn=lambda: self.a._die_with_parent(parent))
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                kept.wait(0.3)
+        finally:
+            kept.kill()
+            kept.wait()
+
+
+class Queue(FakeWhisper, unittest.TestCase):
+    """The transcription queue when the app quits or restarts: the jobs stay queued, none turns into an error."""
+
+    JOBS = 5
+
+    def setUp(self):
+        super().setUp()
+        os.environ["FAKE_WHISPER_S"] = "60"
+        self.settings = self.a.load_settings()
+        self.a.save_settings(dict(self.settings, transcription=self.conf))
+        self.db = os.path.join(self.tmp, "scanner.db")
+        self.store = self.a.Store(self.db)
+        for k in range(self.JOBS):
+            path = os.path.join(self.tmp, "%d_raw.wav" % k)
+            self.a.write_wav(path, self.a.np.zeros(16000), 8000)      # 2 s
+            did = self.store.q("INSERT INTO detections (scan_id, freq, mode, label, first_seen, last_seen, hits, "
+                               "snr, score, kind, recording, rec_s) VALUES (0, 145.5e6, 'NFM', '2 m', ?, ?, 1, 20, "
+                               "1.5, 'voice', ?, 2)", (k, k, path), True)
+            self.store.request_transcript(did)
+        self.tr = self.a.Transcriber(self.store)
+        self.tr.start()
+        self.assertTrue(wait_until(lambda: len(self.pids()) == 1, 10), "the queue never started whisper-cli")
+
+    def tearDown(self):
+        self.tr.stopped = True
+        self.tr.wake.set()
+        self.a.WHISPER.stop()
+        self.tr.join(5)
+        self.a.save_settings(self.settings)
+        self.store.db.close()
+        super().tearDown()
+
+    def statuses(self, store=None):
+        return sorted(r[0] for r in (store or self.store).q("SELECT status FROM transcripts"))
+
+    def assert_queue_kept(self):
+        self.tr.join(5)
+        self.assertFalse(self.tr.is_alive(), "the transcriber still runs")
+        self.assertEqual(self.statuses(), ["pending"] * (self.JOBS - 1) + ["running"])
+        again = self.a.Store(self.db)      # the next start: the killed job is queued again
+        try:
+            self.assertEqual(self.statuses(again), ["pending"] * self.JOBS)
+        finally:
+            again.db.close()
+        self.assertEqual(len(self.pids()), 1)
+
+    def test_whisper_stopped_alone(self):
+        """WHISPER stopped (a restart, the app quitting) while the transcriber still loops: no job is failed."""
+        self.a.WHISPER.stop()
+        self.assert_queue_kept()
+
+    def test_stop_transcribing(self):
+        """What do_shutdown and restart call: the transcriber ends, whisper-cli dies, the queue stays."""
+        pid = self.pids()[0]
+        self.a.stop_transcribing(self.tr)
+        self.assertTrue(wait_until(lambda: not alive(pid)), "whisper-cli still runs")
+        self.assert_queue_kept()
+
+    def test_stop_transcribing_without_transcriber(self):
+        """--cli or before the queue starts: no transcriber, whisper-cli still stops."""
+        pid = self.pids()[0]
+        self.a.stop_transcribing(None)
+        self.assertTrue(wait_until(lambda: not alive(pid)), "whisper-cli still runs")
 
 if __name__ == "__main__":
     unittest.main()
