@@ -2200,6 +2200,65 @@ def clean_transcript(text):
     return text
 
 
+def _die_with_parent():
+    """In the child, before exec: lowest priority (the scan and its USB reads come first), and a SIGTERM when
+    the app dies, even killed outright (Linux; the thread that started it waits for it, so it is the app)."""
+    os.nice(19)
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+class WhisperRunner:
+    """Runs whisper-cli one at a time (each takes every core: two at once only slow each other down) and
+    kills the one at work when the app quits; none starts after that."""
+
+    def __init__(self):
+        self.turn = threading.Lock()      # held for a whole run
+        self.guard = threading.Lock()     # the state below
+        self.procs = set()
+        self.stopped = False
+
+    def run(self, cmd, timeout):
+        """(returncode, stderr) of cmd; RuntimeError once stopped."""
+        with self.turn:
+            with self.guard:
+                if self.stopped:
+                    raise RuntimeError(T("L_SCN_TR_ERR_WHISPER", -signal.SIGTERM, ""))
+                p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     preexec_fn=_die_with_parent)
+                self.procs.add(p)
+            try:
+                _, err = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                raise
+            finally:
+                with self.guard:
+                    self.procs.discard(p)
+            return p.returncode, err
+
+    def stop(self):
+        with self.guard:
+            self.stopped = True
+            procs = list(self.procs)
+        for p in procs:
+            try:
+                p.terminate()
+            except OSError:
+                pass
+
+    def reopen(self):
+        """Accepts runs again (the tests)."""
+        with self.guard:
+            self.stopped = False
+
+
+WHISPER = WhisperRunner()
+
+
 def _transcribe_whisper(path, lang, conf):
     import tempfile
     exe = whisper_binary(conf)
@@ -2212,12 +2271,10 @@ def _transcribe_whisper(path, lang, conf):
         out = os.path.join(tmp, "t")
         cmd = [exe, "-m", model, "-f", path, "-l", lang or "auto", "-oj", "-of", out, "-np",
                "-t", str(max(1, (os.cpu_count() or 2) - 1))]
-        # lowest priority: the scan (and its USB reads) comes first
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900,
-                           preexec_fn=lambda: os.nice(19))
-        if p.returncode != 0 or not os.path.isfile(out + ".json"):
-            raise RuntimeError(T("L_SCN_TR_ERR_WHISPER", p.returncode,
-                                 " ".join(p.stderr.decode(errors="replace").strip().splitlines()[-1:])))
+        code, err = WHISPER.run(cmd, 900)
+        if code != 0 or not os.path.isfile(out + ".json"):
+            raise RuntimeError(T("L_SCN_TR_ERR_WHISPER", code,
+                                 " ".join(err.decode(errors="replace").strip().splitlines()[-1:])))
         data = json.load(open(out + ".json", encoding="utf-8", errors="replace"))
     text = " ".join(seg.get("text", "").strip() for seg in data.get("transcription", []))
     found = (data.get("result") or {}).get("language") or lang
@@ -7126,6 +7183,7 @@ def gui():
             if self.state is not None and not self.running():
                 self.store.end_scan(self.state.scan_id, self.state.passes, self.state.done)
             self.stop_clip()
+            WHISPER.stop()
             NTFY_QUEUE.flush()
             NTFY_QUEUE.wait()
             # the name it was started with (sdrscanner, the former name, stays sdrscanner)
@@ -7194,6 +7252,7 @@ def gui():
             if self.transcriber:
                 self.transcriber.stopped = True
                 self.transcriber.wake.set()
+            WHISPER.stop()      # the queue's or the Settings test's: a daemon thread's child outlives the app
             if self.running():
                 for sc in self.scanners:
                     sc.stop()

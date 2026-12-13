@@ -131,6 +131,8 @@ whisper.cpp.
 Then, in **Settings → Transcription**: pick *whisper-cli*, choose a model and click **Install**.
 `base` (60 MB) suits a uConsole, `large-v3-turbo` (574 MB) a recent PC. ArchangeSDR finds
 `whisper-cli` in your `PATH`; another location goes in the *Program* field.
+One `whisper-cli` runs at a time (it takes every core): the *Test* button waits for the transcription
+under way. Quitting ArchangeSDR stops it.
 
 ## Usage
 
